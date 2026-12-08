@@ -75,6 +75,7 @@ def attach_trace(session, events):
             row=trace_response(r)
             host=urlsplit(r.url).hostname
             row['host']=host if host in app.HOSTS else 'other'
+            row['http_elapsed_ms']=round(r.elapsed.total_seconds()*1000)
             events.append(row)
         except Exception:
             events.append({'test':'trace','result':'metadata_unavailable'})

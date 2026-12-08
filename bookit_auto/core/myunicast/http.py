@@ -90,12 +90,8 @@ class Client:
                 ) from None
             if r.status_code in (301, 302, 303, 307, 308) and "Location" in r.headers:
                 target = checked_url(urljoin(url, r.headers["Location"]), media=media)
-                if (
-                    r.status_code in (307, 308)
-                    and data
-                    and urlparse(target).netloc != urlparse(url).netloc
-                ):
-                    raise UnicastError("Redirection POST vers un autre hôte refusée.")
+                if r.status_code in (307, 308) and method == "POST":
+                    raise UnicastError("Redirection POST non rejouée.")
                 if r.status_code == 303 or (
                     r.status_code in (301, 302) and method == "POST"
                 ):

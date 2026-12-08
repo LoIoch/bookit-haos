@@ -1,8 +1,14 @@
+# 0.6.0
+
+- Préparation 30 s avant le déclenchement, fenêtre de lancement limitée, grille jamais consultée avant ouverture.
+- Deux nouvelles consultations au maximum (3 puis 5 s) si créneau absent/inconnu, jamais si occupation explicite, limite ou erreur serveur.
+- Cookies sauvegardés dès la connexion validée ; authentification fraîche si le cache planifié est ancien.
+- Chronométrage des étapes et des réponses HTTP, interface de statut et historique lisible.
+- Aucun changement des clés de configuration de 0.5.2, des verrous ni des rapports.
+
 # 0.5.2
 
-- Décalage par défaut J+4 à 21 h, configurable de 1 à 4 jours.
-- Nouveau champ `booking_days_ahead` : l'ancien `days_ahead` est ignoré ; pas de réinitialisation des autres options ni des données persistantes.
-- Tests de régression pour samedi 12 et dimanche 13 décembre 2026.
+- J+4 à 21 h. Nouveau champ `booking_days_ahead`.
 
 # 0.5.1
 

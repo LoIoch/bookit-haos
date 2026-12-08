@@ -25,7 +25,7 @@ configuration:
     description: Heure belge HH:MM, 21:00 par défaut.
   booking_days_ahead:
     name: Nombre de jours d'avance
-    description: 1 à 4 jours calendaires. À 21 h, choisir 4 pour réserver le jour nouvellement ouvert. Remplace l'ancien réglage J+3 sans réinitialiser les autres options.
+    description: 1 à 4 jours calendaires. À 21 h, choisir 4 pour réserver le jour nouvellement ouvert.
   monday:
     name: Lundi
     description: Réserver pour le lundi.

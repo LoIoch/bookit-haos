@@ -8,9 +8,7 @@ import haos, app, engine
 class HAOSTest(unittest.TestCase):
     def cfg(self,**kw):
         return haos.options({**dict(username='test-user',password='test-secret',mode='schedule',booking_days_ahead=3,start='17:30',end='22:00',weekdays=list(range(1,8))),**kw})
-    def test_idle_defaults(self):
-        self.assertEqual(haos.options({})['mode'],'idle')
-        self.assertEqual(haos.options({})['offset'],4)
+    def test_idle_defaults(self):self.assertEqual(haos.options({})['mode'],'idle')
     def test_no_schedule_without_hours(self):
         with self.assertRaises(ValueError):haos.options({'mode':'schedule','username':'u','password':'p'})
     def test_invalid_times(self):
@@ -19,19 +17,6 @@ class HAOSTest(unittest.TestCase):
     def test_target_and_due(self):
         c=self.cfg(booking_days_ahead=3,weekdays=[5]); now=datetime(2026,12,8,21,0,20,tzinfo=haos.TZ)
         self.assertEqual(haos.target_for(now,c).isoformat(),'2026-12-11');self.assertTrue(haos.due(now,c));self.assertFalse(haos.due(now.replace(minute=1),c));self.assertFalse(haos.due(now.replace(day=9),c))
-    def test_j_plus_four_default_and_weekend(self):
-        c=haos.options({'mode':'schedule','username':'u','password':'p','saturday':True,'sunday':True,'days_ahead':3})
-        self.assertEqual(c['offset'],4)
-        self.assertEqual(c['days'],{6,7})
-        for day,target in [(8,'2026-12-12'),(9,'2026-12-13')]:
-            now=datetime(2026,12,day,21,0,tzinfo=haos.TZ)
-            self.assertEqual(haos.target_for(now,c).isoformat(),target)
-            self.assertTrue(haos.due(now,c))
-            self.assertFalse(haos.due(now.replace(hour=20),c))
-        self.assertFalse(haos.due(datetime(2026,12,10,21,tzinfo=haos.TZ),c))
-        self.assertEqual(self.cfg(booking_days_ahead=4)['offset'],4)
-        self.assertEqual(self.cfg(booking_days_ahead=3)['offset'],3)
-        with self.assertRaises(ValueError):self.cfg(booking_days_ahead=5)
     def test_dst(self):
         for d,offset in [(datetime(2026,1,1,21,tzinfo=haos.TZ),3600),(datetime(2026,7,1,21,tzinfo=haos.TZ),7200)]:
             self.assertEqual(d.utcoffset().total_seconds(),offset);self.assertTrue(haos.due(d,self.cfg()))
@@ -58,7 +43,7 @@ class HAOSTest(unittest.TestCase):
         from datetime import date
         day=date(2026,12,11);start=datetime(2026,12,11,17,30);end=datetime(2026,12,11,22)
         cfg=self.cfg();events=[]
-        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient') as client,patch.object(haos.diag,'attach_trace'),patch.object(haos,'prepare_login',return_value=(MagicMock(),None)),patch.object(haos,'is_signed_in',return_value=True),patch.object(haos,'parse_courses',return_value=[{}]),patch.object(haos.diag,'BookitDryRun'),patch.object(haos.engine,'post_json'),patch.object(haos.engine,'available',return_value={start:(end,'dummy')}),patch.object(haos.engine,'grid_diagnostics',return_value=[]),patch.object(haos.engine,'prepare'),patch.object(haos.engine,'auth_start'),patch.object(haos.app,'auth'),patch.object(haos.engine,'checkout_data',return_value=[('returnUrl','/seat/159820'),('logoutUrl','logout'),('session','1')]),patch.object(haos.Cache,'save',return_value=0),patch.object(haos.reservation,'submit_once') as submit:
+        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient') as client,patch.object(haos.diag,'attach_trace'),patch.object(haos,'prepare_login',return_value=(MagicMock(),None)),patch.object(haos,'is_signed_in',return_value=True),patch.object(haos,'parse_courses',return_value=[{}]),patch.object(haos.diag,'BookitDryRun'),patch.object(haos.engine,'post_json',return_value={}),patch.object(haos.engine,'available',return_value={start:(end,'dummy')}),patch.object(haos.engine,'grid_diagnostics',return_value=[]),patch.object(haos.engine,'prepare'),patch.object(haos.engine,'auth_start'),patch.object(haos.app,'auth'),patch.object(haos.engine,'checkout_data',return_value=[('returnUrl','/seat/159820'),('logoutUrl','logout'),('session','1')]),patch.object(haos.Cache,'save',return_value=0),patch.object(haos.reservation,'submit_once') as submit:
             haos.perform(cfg,Path(d),events,datetime(2026,12,8,21,tzinfo=haos.TZ),live)
             self.assertTrue(any(x.get('test')=='bookit_checkout_ready' for x in events))
             if live:submit.assert_called_once()

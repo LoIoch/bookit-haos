@@ -15,9 +15,10 @@ from myunicast.http import BASE, UnicastError
 
 TZ = ZoneInfo('Europe/Brussels')
 DATA = Path('/data')
-VERSION = '0.5.2'
+VERSION = '0.6.0'
 DAY_KEYS=('monday','tuesday','wednesday','thursday','friday','saturday','sunday')
 import report_web
+import scheduling
 
 def hm(s):
     if not isinstance(s,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',s):
@@ -130,58 +131,100 @@ def known_consent(c,page,cfg,events):
     events.append({'test':'consent_accepted','remember_requested':bool(boxes)})
     return result
 
-def perform(cfg,root,events,now,live=False):
-    day=target_for(now,cfg)
+def cache_save(cache,jar,events,stage):
+    try:events.append({'test':'session_cache_save','cookie_count':cache.save(jar),'stage':stage})
+    except (OSError,ValueError):events.append({'test':'session_cache_save','result':'failed','stage':stage})
+
+def choose_interval(cfg,day,transport,events,opening=None):
+    profile_start,profile_end=interval_for(day,cfg)
+    start=datetime.combine(day,profile_start) if profile_start else None
+    end=datetime.combine(day,profile_end) if profile_end else None
+    for attempt in range(1,4):
+        events.append({'test':'grid_query','attempt':attempt})
+        with scheduling.phase(events,'grid'):
+            j=engine.post_json(app,transport,'/spaces/availability/grid',engine.grid_params(app,day,transport.log))
+            if j.get('limitIssues'):raise engine.LimitStop('Limite Bookit')
+            if j.get('error'):raise engine.CartRefused('Grille refusée')
+            slots=engine.available(app,j,day)
+            rows=engine.grid_diagnostics(app,j,day)
+        events.append({'test':'bookit_grid','date':day.isoformat(),'available_count':len(slots),'seat_id':cfg['ids']['seat_id'],'attempt':attempt})
+        events.append({'test':'grid_slots','slots':rows,'attempt':attempt})
+        if start is None and slots:
+            start=min(slots);end=slots[start][0]
+        if start is not None:
+            try:
+                engine.ensure_interval(slots,start,end)
+                return slots,start,end
+            except engine.Stop:pass
+        if opening is None or attempt==3 or start is None or not scheduling.may_retry(rows,start,end):break
+        delay=scheduling.GRID_RETRY_DELAYS[attempt-1]
+        if not scheduling.retry_allowed(opening,datetime.now(TZ),delay):break
+        events.append({'test':'grid_retry','delay_seconds':delay,'reason':'opening_not_yet_visible'})
+        clock.sleep(delay)
+        if not scheduling.retry_allowed(opening,datetime.now(TZ),0):break
+    events.append({'test':'booking','result':'requested_interval_unavailable' if slots else 'unavailable'})
+    return None
+
+def perform(cfg,root,events,now,live=False,opening=None):
+    day=target_for(opening or now,cfg)
     if live and (root/'bookings'/(day.isoformat()+'.json')).exists():
         events.append({'test':'booking_confirmation','result':'duplicate_guard'});return
     app.configure_seat(cfg['ids'])
     cache=Cache(root,cfg)
     with TemporaryDirectory() as d:
         c=diag.MemoryClient(Path(d)/'unused',load=False)
-        events.append({'test':'session_cache_load','cookie_count':cache.load(c.session.cookies)})
+        # A fresh daily LDAP session is safer than an old MyUniCast cookie whose IdP has expired.
+        # Recent successful sessions can still be reused (e.g. diagnostic just before opening).
+        try:recent=0<=clock.time()-cache.path.stat().st_mtime<=3600
+        except OSError:recent=False
+        cached=cache.load(c.session.cookies) if not live or recent else 0
+        events.append({'test':'session_cache_load','cookie_count':cached,'policy':'reuse' if not live or recent else 'fresh_daily_login'})
         diag.attach_trace(c.session,events)
         try:
-            r,f=prepare_login(c)
-            if f is not None:complete_login(c,r,f,cfg['username'],cfg['password'])
-            page=c.get(BASE+'/mes_cours')
-            signed=is_signed_in(page)
-            count=len(parse_courses(page.text,page.url)) if signed else 0
-            events.append({'test':'authenticated_courses','signed_in_marker':signed,'course_count':count})
-            if not (signed and count):raise engine.Stop('unconfirmed_login')
+            with scheduling.phase(events,'authentication'):
+                r,f=prepare_login(c)
+                if f is not None:
+                    complete_login(c,r,f,cfg['username'],cfg['password'])
+                    page=c.get(BASE+'/mes_cours')
+                else:page=r
+                signed=is_signed_in(page)
+                count=len(parse_courses(page.text,page.url)) if signed else 0
+                events.append({'test':'authenticated_courses','signed_in_marker':signed,'course_count':count})
+                if not (signed and count):raise engine.Stop('unconfirmed_login')
+                cache_save(cache,c.session.cookies,events,'authentication')
             transport=diag.BookitDryRun(c.session,events)
-            transport.call('GET',app.SEAT)
-            j=engine.post_json(app,transport,'/spaces/availability/grid',engine.grid_params(app,day,transport.log))
-            slots=engine.available(app,j,day)
-            events.append({'test':'bookit_grid','date':day.isoformat(),'available_count':len(slots),'seat_id':cfg['ids']['seat_id']})
-            events.append({'test':'grid_slots','slots':engine.grid_diagnostics(app,j,day)})
-            if not slots:
-                events.append({'test':'booking','result':'unavailable'});return
-            profile_start,profile_end=interval_for(day,cfg)
-            if profile_start is None:
-                if live:raise engine.Stop('interval_required')
-                start=min(slots);end=slots[start][0]
-            else:
-                start=datetime.combine(day,profile_start);end=datetime.combine(day,profile_end)
-            try:engine.ensure_interval(slots,start,end)
-            except engine.Stop:
-                events.append({'test':'booking','result':'requested_interval_unavailable'});return
+            with scheduling.phase(events,'warmup'):
+                transport.call('GET',app.SEAT)
+            if opening is not None:
+                with scheduling.phase(events,'wait_opening'):
+                    allowed=scheduling.wait_open(opening,lambda:datetime.now(TZ),sleep=clock.sleep)
+                if not allowed:
+                    events.append({'test':'booking','result':'opening_window_missed'});return
+                events.append({'test':'opening_reached','delay_ms':round((datetime.now(TZ).timestamp()-opening.timestamp())*1000)})
+            selected=choose_interval(cfg,day,transport,events,opening if live else None)
+            if selected is None:return
+            slots,start,end=selected
             events.append({'test':'selected_slot','date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':cfg['ids']['seat_id']})
-            b=engine.prepare(app,transport,day,slots,start,end)
-            r=engine.auth_start(app,transport,b)
-            r=app.auth(transport,r,allow_password=False,consent_handler=lambda p:known_consent(transport,p,cfg,events))
-            payload=engine.checkout_data(app,r)
+            with scheduling.phase(events,'cart'):
+                b=engine.prepare(app,transport,day,slots,start,end)
+            with scheduling.phase(events,'bookit_sso'):
+                r=engine.auth_start(app,transport,b)
+                r=app.auth(transport,r,allow_password=False,consent_handler=lambda p:known_consent(transport,p,cfg,events))
+                payload=engine.checkout_data(app,r)
             events.append({'test':'bookit_checkout_ready','result':'success','confirmation_sent':False})
-            # Never persist Bookit cart or LibAuth transaction cookies.
-            events.append({'test':'session_cache_save','cookie_count':cache.save(c.session.cookies)})
+            # Never persist Bookit cart or LibAuth transaction cookies. Final confirmation is never replayed.
             if live:
-                # Explicit opt-in via schedule mode; original validated single POST.
-                reservation.submit_once(c.session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root/'bookings')
+                with scheduling.phase(events,'checkout'):
+                    reservation.submit_once(c.session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root/'bookings')
+            cache_save(cache,c.session.cookies,events,'bookit_sso')
         except app.ProtocolError as e:
             allowed={'sso_not_reused','consent_declined','auth_page','http_error','saml_form','redirect_limit','post_redirect','unknown_host','final_forbidden','post_forbidden'}
             events.append({'test':'bookit_stop','code':e.code if e.code in allowed else 'other'})
             if e.code=='sso_not_reused':cache.reset()
         except UnicastError:
             cache.reset();events.append({'test':'auth_stop','result':'not_confirmed'})
+        except engine.LimitStop:events.append({'test':'bookit_stop','code':'booking_limit'})
+        except engine.CartRefused:events.append({'test':'bookit_stop','code':'server_refused'})
         except engine.Stop:events.append({'test':'bookit_stop','code':'unexpected_structure'})
         except requests.RequestException:events.append({'test':'network','result':'error'})
         finally:c.session.close()
@@ -190,29 +233,42 @@ class PersistentEvents(list):
     """Only already-sanitized events; checkpoint each event, even before checkout."""
     def __init__(self,root,now,live,retention):
         super().__init__()
-        self.root=root;self.retention=retention;self.now=now;self.live=live
+        self.root=root;self.retention=retention;self.now=now;self.live=live;self.started=clock.monotonic()
         self.path=root/'reports'/(now.strftime('%Y%m%dT%H%M%S')+'-'+secrets.token_hex(4)+'.json')
         self.write(False)
     def document(self,complete):
-        return {'version':VERSION,'mode':'schedule' if self.live else 'diagnostic','time':self.now.isoformat(),'complete':complete,'events':list(self)}
+        return {'version':VERSION,'mode':'schedule' if self.live else 'diagnostic','time':self.now.isoformat(),'complete':complete,'duration_ms':round((clock.monotonic()-self.started)*1000),'events':list(self)}
     def write(self,complete):
         data=json.dumps(self.document(complete),ensure_ascii=False,indent=2).encode()
         atomic(self.path,data);atomic(self.root/'last-report.json',data)
     def append(self,event):
-        super().append(event);self.write(False)
+        super().append({**event,'elapsed_ms':round((clock.monotonic()-self.started)*1000),'at':datetime.now(TZ).isoformat(timespec='milliseconds')});self.write(False)
     def finish(self):
         self.write(True)
         for p in sorted(self.path.parent.glob('*.json'),reverse=True)[self.retention:]:
             if report_web.valid_report_name(p.name):p.unlink(missing_ok=True)
         print(json.dumps(self.document(True),ensure_ascii=False),flush=True)
 
-def run_once(cfg,root,now,live=False):
+def run_once(cfg,root,now,live=False,opening=None):
     events=PersistentEvents(root,now,live,cfg['retention'])
-    day=target_for(now,cfg);start,end=interval_for(day,cfg)
-    events.append({'test':'run_started','target_date':day.isoformat(),'seat_id':cfg['ids']['seat_id'],'start':start.strftime('%H:%M') if start else None,'end':end.strftime('%H:%M') if end else None})
-    try:perform(cfg,root,events,now,live)
+    day=target_for(opening or now,cfg);start,end=interval_for(day,cfg)
+    events.append({'test':'run_started','target_date':day.isoformat(),'opening':opening.isoformat() if opening else None,'seat_id':cfg['ids']['seat_id'],'start':start.strftime('%H:%M') if start else None,'end':end.strftime('%H:%M') if end else None})
+    try:perform(cfg,root,events,now,live,opening)
     except Exception:events.append({'test':'local_error','result':'stopped'})
     finally:events.finish()
+
+def public_status(cfg,root):
+    now=datetime.now(TZ)
+    if cfg is None:return {'mode':'invalid','version':VERSION,'now':now.isoformat()}
+    def fmt(t):return t.strftime('%H:%M') if t else '—'
+    plans=[]
+    if cfg['mode']=='schedule':
+        for opening in scheduling.upcoming(now,cfg,root):
+            day=target_for(opening,cfg);start,end=interval_for(day,cfg)
+            plans.append({'opening':opening.isoformat(),'target':day.isoformat(),'start':fmt(start),'end':fmt(end)})
+    return {'version':VERSION,'mode':cfg['mode'],'now':now.isoformat(),'seat_id':cfg['ids']['seat_id'],
+            'offset':cfg['offset'],'trigger':fmt(cfg['trigger']),'days':sorted(cfg['days']),
+            'profiles':{k:[fmt(t) for t in v] for k,v in cfg['profiles'].items()},'plans':plans}
 
 def main():
     os.umask(0o077)
@@ -221,19 +277,22 @@ def main():
     lock=(root/'process.lock').open('a')
     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:print('Une instance est déjà active.',flush=True);return
-    report_web.start(root)
+    cfg=None
     try:cfg=options(json.loads((DATA/'options.json').read_text()))
     except (OSError,ValueError,TypeError):
+        report_web.start(root,lambda:public_status(None,root))
         events=PersistentEvents(root,datetime.now(TZ),False,100);events.append({'test':'configuration','result':'invalid'});events.finish()
         print('Configuration invalide : vérifier les options, puis redémarrer.',flush=True)
         while True:clock.sleep(30)
+    report_web.start(root,lambda:public_status(cfg,root))
     print('Bookit Auto '+VERSION+' | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
     if cfg['mode']=='diagnostic':run_once(cfg,root,datetime.now(TZ),False)
     if cfg['mode']=='schedule':print('Planification active à '+cfg['trigger'].strftime('%H:%M')+' ; une tentative par jour sélectionné.',flush=True)
     while True:
         now=datetime.now(TZ)
-        if cfg['mode']=='schedule' and due(now,cfg) and claim(root/'attempts'/(now.date().isoformat()+'.lock')):
-            run_once(cfg,root,now,True)
+        opening=scheduling.active_opening(now,cfg) if cfg['mode']=='schedule' else None
+        if opening is not None and claim(root/'attempts'/(opening.date().isoformat()+'.lock')):
+            run_once(cfg,root,now,True,opening)
         clock.sleep(1 if cfg['mode']=='schedule' else 30)
 
 if __name__=='__main__':main()

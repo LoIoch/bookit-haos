@@ -1,0 +1,73 @@
+"""Bounded opening-window and read-only availability policy; no checkout retries."""
+from datetime import datetime, timedelta
+from contextlib import contextmanager
+import time
+
+PREP_SECONDS = 30
+LATE_SECONDS = 60
+GRID_RETRY_DELAYS = (3, 5)
+GRID_RETRY_WINDOW = 20
+
+def opening_on(day, trigger, tz):
+    candidate = datetime.combine(day, trigger, tzinfo=tz).replace(fold=0)
+    # Reject nonexistent local times during the DST jump. Choose first fold in autumn.
+    if datetime.fromtimestamp(candidate.timestamp(), tz).replace(tzinfo=None) != candidate.replace(tzinfo=None):
+        return None
+    return candidate
+
+def target(opening, cfg):
+    return opening.date() + timedelta(days=cfg['offset'])
+
+def eligible(opening, cfg):
+    return target(opening, cfg).isoweekday() in cfg['days']
+
+def active_opening(now, cfg):
+    for delta in (-1, 0, 1):
+        opening = opening_on(now.date()+timedelta(days=delta), cfg['trigger'], now.tzinfo)
+        if opening is not None and eligible(opening, cfg) and -PREP_SECONDS <= now.timestamp()-opening.timestamp() < LATE_SECONDS:
+            return opening
+    return None
+
+def upcoming(now, cfg, root, limit=7):
+    result=[]
+    for delta in range(-1, 15):
+        opening=opening_on(now.date()+timedelta(days=delta),cfg['trigger'],now.tzinfo)
+        if opening is None or not eligible(opening,cfg) or now.timestamp()-opening.timestamp()>=LATE_SECONDS:
+            continue
+        if (root/'attempts'/(opening.date().isoformat()+'.lock')).exists() or (root/'bookings'/(target(opening,cfg).isoformat()+'.json')).exists():
+            continue
+        result.append(opening)
+        if len(result)>=limit:break
+    return result
+
+def wait_open(opening, now, sleep=time.sleep, monotonic=time.monotonic):
+    # Never consult the target grid before the configured opening, even on a clock correction.
+    deadline=monotonic()+PREP_SECONDS+5
+    while True:
+        remaining=opening.timestamp()-now().timestamp()
+        if remaining<=0:return -remaining<LATE_SECONDS
+        if monotonic()>=deadline:return False
+        sleep(min(remaining,1.0,max(0,deadline-monotonic())))
+
+def may_retry(rows,start,end):
+    """Only a missing/unknown grid can be an opening delay. Explicit occupancy stops."""
+    for row in rows:
+        if row.get('state') not in ('reserved','pending'):continue
+        a=datetime.fromisoformat(row['start']);b=datetime.fromisoformat(row['end'])
+        if a<end and start<b:return False
+    return True
+
+def retry_allowed(opening, now, delay):
+    seconds=now.timestamp()-opening.timestamp()
+    return 0<=seconds and seconds+delay<=GRID_RETRY_WINDOW
+
+@contextmanager
+def phase(events,name,monotonic=time.monotonic):
+    started=monotonic();events.append({'test':'phase','name':name,'state':'started'})
+    try:
+        yield
+    except BaseException:
+        events.append({'test':'phase','name':name,'state':'stopped','duration_ms':round((monotonic()-started)*1000)})
+        raise
+    else:
+        events.append({'test':'phase','name':name,'state':'finished','duration_ms':round((monotonic()-started)*1000)})

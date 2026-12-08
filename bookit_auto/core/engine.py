@@ -6,6 +6,8 @@ from urllib.parse import urljoin,urlsplit
 from bs4 import BeautifulSoup
 
 class Stop(RuntimeError): pass
+class LimitStop(Stop): pass
+class CartRefused(Stop): pass
 
 def require(ok,message):
     if not ok: raise Stop(message)
@@ -93,8 +95,8 @@ def booking_fields(b):
     return {f'bookings[0][{k}]':short(b[k]) if k in ('start','end') else b[k] for k in keys}
 
 def one_booking(a,j,start,end=None):
-    require(not j.get('limitIssues'),'Le serveur signale une limite de réservation')
-    require(not j.get('error'),'Bookit a refusé la demande de panier (créneau ou règle de réservation)')
+    if j.get('limitIssues'):raise LimitStop('Le serveur signale une limite de réservation')
+    if j.get('error'):raise CartRefused('Bookit a refusé la demande de panier')
     b=j.get('bookings');require(isinstance(b,list) and len(b)==1 and isinstance(b[0],dict),'Panier inattendu')
     b=b[0]
     require(all(str(b.get(k))==str(v) for k,v in a.IDS.items()),'Le panier concerne une autre place')

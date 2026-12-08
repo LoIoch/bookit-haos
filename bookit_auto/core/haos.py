@@ -15,7 +15,7 @@ from myunicast.http import BASE, UnicastError
 
 TZ = ZoneInfo('Europe/Brussels')
 DATA = Path('/data')
-VERSION = '0.5.1'
+VERSION = '0.5.2'
 DAY_KEYS=('monday','tuesday','wednesday','thursday','friday','saturday','sunday')
 import report_web
 
@@ -29,8 +29,8 @@ def options(raw):
     if mode not in ('idle','diagnostic','schedule'):raise ValueError('invalid_mode')
     u=raw.get('username','');p=raw.get('password','')
     if mode!='idle' and (not isinstance(u,str) or not u.strip() or not isinstance(p,str) or not p):raise ValueError('credentials_required')
-    offset=raw.get('days_ahead',3)
-    if type(offset) is not int or offset not in (1,2,3):raise ValueError('invalid_days_ahead')
+    offset=raw.get('booking_days_ahead',4)
+    if type(offset) is not int or offset not in (1,2,3,4):raise ValueError('invalid_days_ahead')
     # Compatibility for an old raw configuration; new HAOS switches take priority.
     if any(k in raw for k in DAY_KEYS):
         flags=[raw.get(k,False) for k in DAY_KEYS]
@@ -227,7 +227,7 @@ def main():
         events=PersistentEvents(root,datetime.now(TZ),False,100);events.append({'test':'configuration','result':'invalid'});events.finish()
         print('Configuration invalide : vérifier les options, puis redémarrer.',flush=True)
         while True:clock.sleep(30)
-    print('Bookit Auto 0.5.1 | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
+    print('Bookit Auto '+VERSION+' | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
     if cfg['mode']=='diagnostic':run_once(cfg,root,datetime.now(TZ),False)
     if cfg['mode']=='schedule':print('Planification active à '+cfg['trigger'].strftime('%H:%M')+' ; une tentative par jour sélectionné.',flush=True)
     while True:

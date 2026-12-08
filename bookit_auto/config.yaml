@@ -1,5 +1,5 @@
 name: "Bookit Auto ULiège"
-version: "0.5.1"
+version: "0.5.2"
 slug: "bookit_auto"
 description: "Réservation personnelle configurable, en HTTP. Mode inactif par défaut."
 arch:
@@ -23,7 +23,7 @@ options:
   group_id: 2839
   location_id: 878
   trigger: "21:00"
-  days_ahead: 3
+  booking_days_ahead: 4
   monday: false
   tuesday: false
   wednesday: false
@@ -48,7 +48,7 @@ schema:
   group_id: int(1,999999999)
   location_id: int(1,999999999)
   trigger: str
-  days_ahead: int(1,3)
+  booking_days_ahead: int(1,4)
   monday: bool
   tuesday: bool
   wednesday: bool

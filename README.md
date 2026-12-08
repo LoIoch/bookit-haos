@@ -1,6 +1,6 @@
 # Bookit Auto ULiège — dépôt Home Assistant
 
-Projet personnel non officiel. Réservation d'une place individuelle, dans les limites du règlement de la bibliothèque. Version expérimentale 0.5.1, moteur HTTP validé sous Windows ; installation Docker/HAOS non encore validée.
+Projet personnel non officiel. Réservation d'une place individuelle, dans les limites du règlement de la bibliothèque. Version expérimentale 0.5.2, moteur HTTP validé sous Windows ; installation Docker/HAOS non encore validée.
 
 ## Installation depuis GitHub
 
@@ -14,3 +14,5 @@ Pour une mise à jour, publier les fichiers modifiés dans ce dépôt et augment
 Ne jamais publier de mots de passe, cookies, rapports non vérifiés, fichiers HAR ou sauvegardes HAOS. Le mode par défaut est `idle`. Le dépôt ne contient pas de données de connexion personnelles.
 
 Version 0.5.1 : place configurable, jours individuels, horaires séparés semaine/samedi/dimanche et historique de diagnostics via Ingress. Après mise à jour, resélectionner explicitement les jours avant d’activer le mode schedule.
+
+Version 0.5.2 : réservation à J+4 à 21 h. Mettre à jour sans désinstaller ; seul le paramètre de décalage est remplacé, les autres options et données restent en place.

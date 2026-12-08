@@ -1,0 +1,10 @@
+FROM python:3.12-slim
+ARG BUILD_ARCH
+ARG BUILD_VERSION=0.5.0
+LABEL io.hass.type="app" io.hass.version="$BUILD_VERSION" io.hass.arch="$BUILD_ARCH"
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 TZ=Europe/Brussels
+WORKDIR /opt/bookit
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY core/ /opt/bookit/
+CMD ["python", "-u", "haos.py"]

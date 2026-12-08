@@ -1,0 +1,32 @@
+name: "Bookit Auto ULiège"
+version: "0.5.0"
+slug: "bookit_auto"
+description: "Réservation personnelle de ROUGE-059, en HTTP, à 21 h. Mode inactif par défaut."
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: manual
+init: false
+stage: experimental
+options:
+  username: ""
+  password: ""
+  mode: idle
+  trigger: "21:00"
+  days_ahead: 3
+  start: ""
+  end: ""
+  weekdays: [1, 2, 3, 4, 5, 6, 7]
+  consent_reviewed: false
+schema:
+  username: str
+  password: password
+  mode: list(idle|diagnostic|schedule)
+  trigger: str
+  days_ahead: int(1,3)
+  start: str
+  end: str
+  weekdays:
+    - int(1,7)
+  consent_reviewed: bool

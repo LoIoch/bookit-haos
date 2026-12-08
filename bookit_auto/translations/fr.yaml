@@ -1,0 +1,28 @@
+configuration:
+  username:
+    name: Identifiant ULiège
+    description: Identifiant de ton compte personnel.
+  password:
+    name: Mot de passe ULiège
+    description: Saisi uniquement dans Home Assistant. Ne pas partager les sauvegardes non chiffrées.
+  mode:
+    name: Mode
+    description: idle = attente ; diagnostic = un panier test au démarrage sans confirmation ; schedule = réservation réelle planifiée.
+  trigger:
+    name: Heure du déclenchement
+    description: Heure belge HH:MM, 21:00 par défaut.
+  days_ahead:
+    name: Nombre de jours d'avance
+    description: 1 à 3. Valeur 3 proposée, à confirmer selon les règles de Bookit.
+  start:
+    name: Début de réservation
+    description: HH:MM, obligatoire en mode schedule.
+  end:
+    name: Fin de réservation
+    description: HH:MM, obligatoire en mode schedule.
+  weekdays:
+    name: Jours de réservation
+    description: Jour de la place demandée, 1=lundi à 7=dimanche.
+  consent_reviewed:
+    name: Consentement Bookit déjà lu et accepté
+    description: Activer uniquement si tu as lu et accepté le consentement de partage d'attributs Bookit/LibAuth. Un formulaire inconnu bloque le programme.

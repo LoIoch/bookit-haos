@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+*.har
+*.jsonl
+*.cookies*
+*credentials*.json
+options.json
+last-report.json
+*.dpapi
+*.pem
+*.key

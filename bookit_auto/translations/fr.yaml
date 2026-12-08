@@ -8,21 +8,66 @@ configuration:
   mode:
     name: Mode
     description: idle = attente ; diagnostic = un panier test au démarrage sans confirmation ; schedule = réservation réelle planifiée.
+  seat_url:
+    name: Place à réserver (lien Bookit)
+    description: Coller le lien https://bookit.lib.uliege.be/seat/... ou son numéro. Par défaut ROUGE-059. Tester tout changement en mode diagnostic.
+  equipment_id:
+    name: Identifiant équipement (avancé)
+    description: Valeur par défaut de la place ROUGE-059. Peut devoir être modifiée pour une autre place.
+  group_id:
+    name: Identifiant groupe (avancé)
+    description: Valeur de la zone rouge de Santé-CHU par défaut. Ne pas deviner pour une autre zone.
+  location_id:
+    name: Identifiant bibliothèque (avancé)
+    description: 878 pour Santé-CHU. Pour une autre bibliothèque, utiliser la valeur Bookit correspondante.
   trigger:
     name: Heure du déclenchement
     description: Heure belge HH:MM, 21:00 par défaut.
   days_ahead:
     name: Nombre de jours d'avance
     description: 1 à 3. Valeur 3 proposée, à confirmer selon les règles de Bookit.
+  monday:
+    name: Lundi
+    description: Réserver pour le lundi.
+  tuesday:
+    name: Mardi
+    description: Réserver pour le mardi.
+  wednesday:
+    name: Mercredi
+    description: Réserver pour le mercredi.
+  thursday:
+    name: Jeudi
+    description: Réserver pour le jeudi.
+  friday:
+    name: Vendredi
+    description: Réserver pour le vendredi.
+  saturday:
+    name: Samedi
+    description: Réserver pour le samedi.
+  sunday:
+    name: Dimanche
+    description: Réserver pour le dimanche.
   start:
-    name: Début de réservation
-    description: HH:MM, obligatoire en mode schedule.
+    name: Début en semaine (lundi-vendredi)
+    description: HH:MM, obligatoire si un jour de semaine est sélectionné en mode schedule.
   end:
-    name: Fin de réservation
-    description: HH:MM, obligatoire en mode schedule.
-  weekdays:
-    name: Jours de réservation
-    description: Jour de la place demandée, 1=lundi à 7=dimanche.
+    name: Fin en semaine (lundi-vendredi)
+    description: HH:MM ; Santé-CHU ferme à 22 h en semaine pendant le blocus.
+  saturday_start:
+    name: Début le samedi
+    description: HH:MM, ajuster selon tes besoins et les heures d'ouverture.
+  saturday_end:
+    name: Fin le samedi
+    description: HH:MM, 18:00 proposé pendant le blocus à Santé-CHU.
+  sunday_start:
+    name: Début le dimanche
+    description: HH:MM, 09:00 proposé pendant le blocus à Santé-CHU.
+  sunday_end:
+    name: Fin le dimanche
+    description: HH:MM, 18:00 proposé pendant le blocus à Santé-CHU.
   consent_reviewed:
     name: Consentement Bookit déjà lu et accepté
     description: Activer uniquement si tu as lu et accepté le consentement de partage d'attributs Bookit/LibAuth. Un formulaire inconnu bloque le programme.
+  log_retention:
+    name: Nombre de rapports conservés
+    description: 10 à 365 ; 100 par défaut. Téléchargement via Ouvrir l'interface web, aucun envoi automatique.

@@ -17,6 +17,15 @@ HOSTS={'bookit.lib.uliege.be','eu.libauth.com','idp.uliege.be','my.unicast.ulieg
 IDP_HOSTS={'idp.uliege.be','idp-fed.uliege.be'}
 MYULIEGE='https://my.uliege.be'
 IDS={'eid':10407,'seat_id':159820,'gid':2839,'lid':878}
+
+def configure_seat(ids):
+    global SEAT, IDS
+    if set(ids) != {'eid','seat_id','gid','lid'} or any(type(v) is not int or not 1<=v<=999999999 for v in ids.values()):
+        raise ValueError('invalid_seat_ids')
+    IDS=dict(ids)
+    SEAT=BASE+'/seat/'+str(IDS['seat_id'])
+    FIXED_PATHS.add('/seat/'+str(IDS['seat_id']))
+
 ROOT=Path(__file__).resolve().parent
 LOGS=ROOT/'logs'
 LOGS.mkdir(exist_ok=True)
@@ -45,7 +54,7 @@ def safe_value(k,v):
     if k in PUBLIC_NUM and str(v).isdigit() and len(str(v))<=8:return int(v)
     if k in FLAG_KEYS and isinstance(v,(bool,int)) and v in (0,1):return bool(v)
     if k=='className' and isinstance(v,str) and re.fullmatch(r's-lc-[a-z-]{1,60}',v):return v
-    if k=='returnUrl' and v=='/seat/159820':return v
+    if k=='returnUrl' and v=='/seat/'+str(IDS['seat_id']):return v
     if k=='logoutUrl' and v=='logout':return v
     if v is None:return None
     if v=='':return ''

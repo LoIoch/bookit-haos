@@ -15,14 +15,14 @@ def guard_dir():
 
 def submit_once(session, day, start, end, data, events, ask=input, directory=None):
     # Separate from dry-run transport; strictly one verified endpoint and no redirects.
-    if len(data)!=3 or dict(data).get('returnUrl')!='/seat/159820' or dict(data).get('logoutUrl')!='logout' or not str(dict(data).get('session','')).isdigit():
+    if len(data)!=3 or dict(data).get('returnUrl')!='/seat/'+str(app.IDS['seat_id']) or dict(data).get('logoutUrl')!='logout' or not str(dict(data).get('session','')).isdigit():
         raise engine.Stop('Structure finale non reconnue')
-    print(f'RESERVATION REELLE : ROUGE-059, {day.isoformat()}, {start:%H:%M}–{end:%H:%M}',flush=True)
+    print(f"RESERVATION REELLE : place {app.IDS['seat_id']}, {day.isoformat()}, {start:%H:%M}–{end:%H:%M}",flush=True)
     if ask('Tape RESERVER uniquement si tu as besoin de ce créneau : ').strip()!='RESERVER':
         events.append({'test':'booking_confirmation','result':'cancelled'});return
     directory=directory or guard_dir();directory.mkdir(parents=True,exist_ok=True)
     guard=directory/(day.isoformat()+'.json')
-    record={'date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':159820,'state':'submitted_or_unknown'}
+    record={'date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':app.IDS['seat_id'],'state':'submitted_or_unknown'}
     try:
         with guard.open('x',encoding='utf-8') as f:json.dump(record,f);f.flush();os.fsync(f.fileno())
     except FileExistsError:

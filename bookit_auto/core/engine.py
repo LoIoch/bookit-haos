@@ -117,7 +117,7 @@ def prepare(a,c,date,slots,start,end):
     return b
 
 def auth_start(a,c,b):
-    j=post_json(a,c,'/ajax/space/times',{'patron':'','patronHash':'','returnUrl':'/seat/159820',**booking_fields(b),'method':12})
+    j=post_json(a,c,'/ajax/space/times',{'patron':'','patronHash':'','returnUrl':'/seat/'+str(a.IDS['seat_id']),**booking_fields(b),'method':12})
     redirect=j.get('redirect');require(isinstance(redirect,str),'Redirection de connexion absente')
     u=a.checked(urljoin(a.BASE,redirect));p=urlsplit(u)
     require(p.hostname=='bookit.lib.uliege.be' and p.path=='/spaces/auth','Redirection Bookit inattendue')
@@ -131,8 +131,9 @@ def checkout_data(a,r):
     require(not f.select('input[name][type=hidden]'),'Formulaire final contient des champs nouveaux')
     ids=re.findall(r'\bsessionId\s*:\s*[\"\']?(\d+)[\"\']?\s*[,}]',r.text)
     require(len(set(ids))==1,'Identifiant de session absent ou ambigu')
-    require(re.search(r"returnUrl\s*:\s*['\"]/seat/159820['\"]",r.text),'Place de retour non confirmée')
-    return [('returnUrl','/seat/159820'),('logoutUrl','logout'),('session',ids[0])]
+    path='/seat/'+str(a.IDS['seat_id'])
+    require(re.search(r"returnUrl\s*:\s*['\"]"+re.escape(path)+r"['\"]",r.text),'Place de retour non confirmée')
+    return [('returnUrl',path),('logoutUrl','logout'),('session',ids[0])]
 
 def show_slots(slots):
     if not slots: print('Aucun créneau marqué disponible pour cette place.');return

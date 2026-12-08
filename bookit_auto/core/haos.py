@@ -15,7 +15,9 @@ from myunicast.http import BASE, UnicastError
 
 TZ = ZoneInfo('Europe/Brussels')
 DATA = Path('/data')
-VERSION = '0.5.0'
+VERSION = '0.5.1'
+DAY_KEYS=('monday','tuesday','wednesday','thursday','friday','saturday','sunday')
+import report_web
 
 def hm(s):
     if not isinstance(s,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',s):
@@ -25,20 +27,45 @@ def hm(s):
 def options(raw):
     mode=raw.get('mode','idle')
     if mode not in ('idle','diagnostic','schedule'):raise ValueError('invalid_mode')
-    u=raw.get('username',''); p=raw.get('password','')
+    u=raw.get('username','');p=raw.get('password','')
     if mode!='idle' and (not isinstance(u,str) or not u.strip() or not isinstance(p,str) or not p):raise ValueError('credentials_required')
-    offset=raw.get('days_ahead',3); days=raw.get('weekdays',[1,2,3,4,5,6,7])
+    offset=raw.get('days_ahead',3)
     if type(offset) is not int or offset not in (1,2,3):raise ValueError('invalid_days_ahead')
-    if not isinstance(days,list) or not days or any(type(d) is not int or not 1<=d<=7 for d in days):raise ValueError('invalid_weekdays')
+    # Compatibility for an old raw configuration; new HAOS switches take priority.
+    if any(k in raw for k in DAY_KEYS):
+        flags=[raw.get(k,False) for k in DAY_KEYS]
+        if any(type(x) is not bool for x in flags):raise ValueError('invalid_weekdays')
+        days={i for i,x in enumerate(flags,1) if x}
+    else:
+        legacy=raw.get('weekdays',[])
+        if not isinstance(legacy,list) or any(type(d) is not int or not 1<=d<=7 for d in legacy):raise ValueError('invalid_weekdays')
+        days=set(legacy)
+    if mode=='schedule' and not days:raise ValueError('select_days')
     trigger=hm(raw.get('trigger','21:00'))
-    start,end=raw.get('start',''),raw.get('end','')
-    if mode=='schedule' or start or end:
+    def interval(first,last,defaults,required):
+        start,end=raw.get(first,defaults[0]),raw.get(last,defaults[1])
+        if not start and not end and not required:return (None,None)
         start,end=hm(start),hm(end)
         if start>=end:raise ValueError('invalid_interval')
-    else:start=end=None
+        return start,end
+    profiles={
+        'week':interval('start','end',('',''),mode=='schedule' and bool(days & {1,2,3,4,5})),
+        'saturday':interval('saturday_start','saturday_end',('09:00','18:00'),mode=='schedule' and 6 in days),
+        'sunday':interval('sunday_start','sunday_end',('09:00','18:00'),mode=='schedule' and 7 in days),
+    }
+    seat=raw.get('seat_url','https://bookit.lib.uliege.be/seat/159820')
+    m=re.fullmatch(r'(?:https://bookit\.lib\.uliege\.be/seat/)?([1-9]\d{0,8})/?',seat.strip()) if isinstance(seat,str) else None
+    if not m:raise ValueError('invalid_seat_url')
+    ids={'seat_id':int(m.group(1)), 'eid':raw.get('equipment_id',10407),'gid':raw.get('group_id',2839),'lid':raw.get('location_id',878)}
+    if any(type(v) is not int or not 1<=v<=999999999 for v in ids.values()):raise ValueError('invalid_seat_ids')
     consent=raw.get('consent_reviewed',False)
     if type(consent) is not bool:raise ValueError('invalid_consent')
-    return dict(mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=set(days),start=start,end=end,consent=consent)
+    retention=raw.get('log_retention',100)
+    if type(retention) is not int or not 10<=retention<=365:raise ValueError('invalid_log_retention')
+    return dict(mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention)
+
+def interval_for(day,cfg):
+    return cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]
 
 def atomic(path, content):
     path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -107,6 +134,7 @@ def perform(cfg,root,events,now,live=False):
     day=target_for(now,cfg)
     if live and (root/'bookings'/(day.isoformat()+'.json')).exists():
         events.append({'test':'booking_confirmation','result':'duplicate_guard'});return
+    app.configure_seat(cfg['ids'])
     cache=Cache(root,cfg)
     with TemporaryDirectory() as d:
         c=diag.MemoryClient(Path(d)/'unused',load=False)
@@ -124,18 +152,20 @@ def perform(cfg,root,events,now,live=False):
             transport.call('GET',app.SEAT)
             j=engine.post_json(app,transport,'/spaces/availability/grid',engine.grid_params(app,day,transport.log))
             slots=engine.available(app,j,day)
-            events.append({'test':'bookit_grid','date':day.isoformat(),'available_count':len(slots)})
+            events.append({'test':'bookit_grid','date':day.isoformat(),'available_count':len(slots),'seat_id':cfg['ids']['seat_id']})
+            events.append({'test':'grid_slots','slots':engine.grid_diagnostics(app,j,day)})
             if not slots:
                 events.append({'test':'booking','result':'unavailable'});return
-            if cfg['start'] is None:
+            profile_start,profile_end=interval_for(day,cfg)
+            if profile_start is None:
                 if live:raise engine.Stop('interval_required')
                 start=min(slots);end=slots[start][0]
             else:
-                start=datetime.combine(day,cfg['start']);end=datetime.combine(day,cfg['end'])
+                start=datetime.combine(day,profile_start);end=datetime.combine(day,profile_end)
             try:engine.ensure_interval(slots,start,end)
             except engine.Stop:
                 events.append({'test':'booking','result':'requested_interval_unavailable'});return
-            events.append({'test':'selected_slot','date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':159820})
+            events.append({'test':'selected_slot','date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':cfg['ids']['seat_id']})
             b=engine.prepare(app,transport,day,slots,start,end)
             r=engine.auth_start(app,transport,b)
             r=app.auth(transport,r,allow_password=False,consent_handler=lambda p:known_consent(transport,p,cfg,events))
@@ -156,14 +186,33 @@ def perform(cfg,root,events,now,live=False):
         except requests.RequestException:events.append({'test':'network','result':'error'})
         finally:c.session.close()
 
+class PersistentEvents(list):
+    """Only already-sanitized events; checkpoint each event, even before checkout."""
+    def __init__(self,root,now,live,retention):
+        super().__init__()
+        self.root=root;self.retention=retention;self.now=now;self.live=live
+        self.path=root/'reports'/(now.strftime('%Y%m%dT%H%M%S')+'-'+secrets.token_hex(4)+'.json')
+        self.write(False)
+    def document(self,complete):
+        return {'version':VERSION,'mode':'schedule' if self.live else 'diagnostic','time':self.now.isoformat(),'complete':complete,'events':list(self)}
+    def write(self,complete):
+        data=json.dumps(self.document(complete),ensure_ascii=False,indent=2).encode()
+        atomic(self.path,data);atomic(self.root/'last-report.json',data)
+    def append(self,event):
+        super().append(event);self.write(False)
+    def finish(self):
+        self.write(True)
+        for p in sorted(self.path.parent.glob('*.json'),reverse=True)[self.retention:]:
+            if report_web.valid_report_name(p.name):p.unlink(missing_ok=True)
+        print(json.dumps(self.document(True),ensure_ascii=False),flush=True)
+
 def run_once(cfg,root,now,live=False):
-    events=[]
+    events=PersistentEvents(root,now,live,cfg['retention'])
+    day=target_for(now,cfg);start,end=interval_for(day,cfg)
+    events.append({'test':'run_started','target_date':day.isoformat(),'seat_id':cfg['ids']['seat_id'],'start':start.strftime('%H:%M') if start else None,'end':end.strftime('%H:%M') if end else None})
     try:perform(cfg,root,events,now,live)
     except Exception:events.append({'test':'local_error','result':'stopped'})
-    result={'version':VERSION,'mode':'schedule' if live else 'diagnostic','time':now.isoformat(),'events':events}
-    # Structured and sanitized metadata only; no raw exceptions.
-    atomic(root/'last-report.json',json.dumps(result,ensure_ascii=False,indent=2).encode())
-    print(json.dumps(result,ensure_ascii=False),flush=True)
+    finally:events.finish()
 
 def main():
     os.umask(0o077)
@@ -172,9 +221,13 @@ def main():
     lock=(root/'process.lock').open('a')
     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:print('Une instance est déjà active.',flush=True);return
+    report_web.start(root)
     try:cfg=options(json.loads((DATA/'options.json').read_text()))
-    except (OSError,ValueError,TypeError):print('Configuration invalide : vérifier les options.',flush=True);return
-    print('Bookit Auto 0.5.0 | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
+    except (OSError,ValueError,TypeError):
+        events=PersistentEvents(root,datetime.now(TZ),False,100);events.append({'test':'configuration','result':'invalid'});events.finish()
+        print('Configuration invalide : vérifier les options, puis redémarrer.',flush=True)
+        while True:clock.sleep(30)
+    print('Bookit Auto 0.5.1 | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
     if cfg['mode']=='diagnostic':run_once(cfg,root,datetime.now(TZ),False)
     if cfg['mode']=='schedule':print('Planification active à '+cfg['trigger'].strftime('%H:%M')+' ; une tentative par jour sélectionné.',flush=True)
     while True:

@@ -16,3 +16,5 @@ Ne jamais publier de mots de passe, cookies, rapports non vérifiés, fichiers H
 Version 0.5.1 : place configurable, jours individuels, horaires séparés semaine/samedi/dimanche et historique de diagnostics via Ingress. Après mise à jour, resélectionner explicitement les jours avant d’activer le mode schedule.
 
 Version 0.6.0 : préauthentification, vérifications limitées de la grille, chronométrage et tableau de bord. J+4 à 21 h. Mettre à jour sans désinstaller.
+
+Version 0.6.1 : détection expérimentale des identifiants à partir du lien et test manuel depuis le tableau de bord.

@@ -1,5 +1,5 @@
 name: "Bookit Auto ULiège"
-version: "0.6.0"
+version: "0.6.1"
 slug: "bookit_auto"
 description: "Réservation personnelle configurable, en HTTP. Mode inactif par défaut."
 arch:

@@ -1,3 +1,8 @@
+# 0.6.1
+
+- Détection prudente des identifiants de place depuis la page publique.
+- Tests manuels depuis Ingress, diagnostic ou confirmation explicite ; verrou partagé.
+
 # 0.6.0
 
 - Préparation 30 s avant le déclenchement, fenêtre de lancement limitée, grille jamais consultée avant ouverture.

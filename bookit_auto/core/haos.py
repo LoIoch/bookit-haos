@@ -15,10 +15,11 @@ from myunicast.http import BASE, UnicastError
 
 TZ = ZoneInfo('Europe/Brussels')
 DATA = Path('/data')
-VERSION = '0.6.0'
+VERSION = '0.6.1'
 DAY_KEYS=('monday','tuesday','wednesday','thursday','friday','saturday','sunday')
 import report_web
 import scheduling
+import seat_resolver, manual_test, threading
 
 def hm(s):
     if not isinstance(s,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',s):
@@ -66,7 +67,7 @@ def options(raw):
     return dict(mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention)
 
 def interval_for(day,cfg):
-    return cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]
+    return cfg.get('manual_interval') or cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]
 
 def atomic(path, content):
     path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -100,7 +101,7 @@ class Cache:
         atomic(self.path,self.cipher().encrypt(blob));return count
     def reset(self):self.path.unlink(missing_ok=True)
 
-def target_for(now,cfg):return now.date()+timedelta(days=cfg['offset'])
+def target_for(now,cfg):return cfg.get('manual_day') or now.date()+timedelta(days=cfg['offset'])
 
 def due(now,cfg):
     # No catch-up outside the chosen minute. Brussels time including DST.
@@ -194,7 +195,15 @@ def perform(cfg,root,events,now,live=False,opening=None):
                 cache_save(cache,c.session.cookies,events,'authentication')
             transport=diag.BookitDryRun(c.session,events)
             with scheduling.phase(events,'warmup'):
-                transport.call('GET',app.SEAT)
+                seat_page=transport.call('GET',app.SEAT)
+                found,metadata=seat_resolver.detect(seat_page,cfg['ids']['seat_id']) if isinstance(getattr(seat_page,'url',None),str) else (None,{'page_verified':False})
+                events.append({'test':'seat_discovery',**metadata,'source':'page' if found else 'configured_fallback','ids':found or cfg['ids']})
+                if isinstance(getattr(seat_page,'url',None),str) and (not metadata.get('page_verified') or metadata.get('candidate_count',0)>1):
+                    events.append({'test':'booking','result':'seat_metadata_ambiguous'});return
+                if found:
+                    cfg={**cfg,'ids':found};app.configure_seat(found)
+                # Configured fallback is never trusted blindly: exact seat in grid,
+                # all four IDs in cart, return URL and checkout are validated.
             if opening is not None:
                 with scheduling.phase(events,'wait_opening'):
                     allowed=scheduling.wait_open(opening,lambda:datetime.now(TZ),sleep=clock.sleep)
@@ -204,6 +213,8 @@ def perform(cfg,root,events,now,live=False,opening=None):
             selected=choose_interval(cfg,day,transport,events,opening if live else None)
             if selected is None:return
             slots,start,end=selected
+            if 'manual_day' in cfg and start<=datetime.now(TZ).replace(tzinfo=None):
+                events.append({'test':'booking','result':'manual_start_passed'});return
             events.append({'test':'selected_slot','date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':cfg['ids']['seat_id']})
             with scheduling.phase(events,'cart'):
                 b=engine.prepare(app,transport,day,slots,start,end)
@@ -251,6 +262,7 @@ class PersistentEvents(list):
 
 def run_once(cfg,root,now,live=False,opening=None):
     events=PersistentEvents(root,now,live,cfg['retention'])
+    if 'manual_day' in cfg:events.append({'test':'manual_test','real':live})
     day=target_for(opening or now,cfg);start,end=interval_for(day,cfg)
     events.append({'test':'run_started','target_date':day.isoformat(),'opening':opening.isoformat() if opening else None,'seat_id':cfg['ids']['seat_id'],'start':start.strftime('%H:%M') if start else None,'end':end.strftime('%H:%M') if end else None})
     try:perform(cfg,root,events,now,live,opening)
@@ -268,7 +280,7 @@ def public_status(cfg,root):
             plans.append({'opening':opening.isoformat(),'target':day.isoformat(),'start':fmt(start),'end':fmt(end)})
     return {'version':VERSION,'mode':cfg['mode'],'now':now.isoformat(),'seat_id':cfg['ids']['seat_id'],
             'offset':cfg['offset'],'trigger':fmt(cfg['trigger']),'days':sorted(cfg['days']),
-            'profiles':{k:[fmt(t) for t in v] for k,v in cfg['profiles'].items()},'plans':plans}
+            'profiles':{k:[fmt(t) for t in v] for k,v in cfg['profiles'].items()},'plans':plans,'manual_enabled':bool(cfg['username'] and cfg['password'])}
 
 def main():
     os.umask(0o077)
@@ -284,15 +296,36 @@ def main():
         events=PersistentEvents(root,datetime.now(TZ),False,100);events.append({'test':'configuration','result':'invalid'});events.finish()
         print('Configuration invalide : vérifier les options, puis redémarrer.',flush=True)
         while True:clock.sleep(30)
-    report_web.start(root,lambda:public_status(cfg,root))
+    gate=threading.Lock()
+    def manual_submit(form):
+        now=datetime.now(TZ)
+        if not cfg['username'] or not cfg['password']:return 'credentials_required'
+        try:request=manual_test.parse(form,now)
+        except (ValueError,TypeError,OverflowError):return 'invalid_request'
+        if cfg['mode']=='schedule':
+            upcoming=scheduling.upcoming(now,cfg,root,limit=1)
+            if upcoming and upcoming[0].timestamp()-now.timestamp()<600:return 'schedule_near'
+        if request['live'] and (root/'bookings'/(request['day'].isoformat()+'.json')).exists():return 'duplicate_guard'
+        if not gate.acquire(False):return 'busy'
+        def worker():
+            try:run_once(manual_test.configuration(cfg,request),root,datetime.now(TZ),request['live'])
+            finally:gate.release()
+        try:threading.Thread(target=worker,daemon=True).start()
+        except Exception:gate.release();return 'local_error'
+        return 'started'
+    def status():return {**public_status(cfg,root),'busy':gate.locked()}
+    report_web.start(root,status,manual_submit)
     print('Bookit Auto '+VERSION+' | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
-    if cfg['mode']=='diagnostic':run_once(cfg,root,datetime.now(TZ),False)
+    if cfg['mode']=='diagnostic':
+        with gate:run_once(cfg,root,datetime.now(TZ),False)
     if cfg['mode']=='schedule':print('Planification active à '+cfg['trigger'].strftime('%H:%M')+' ; une tentative par jour sélectionné.',flush=True)
     while True:
         now=datetime.now(TZ)
         opening=scheduling.active_opening(now,cfg) if cfg['mode']=='schedule' else None
-        if opening is not None and claim(root/'attempts'/(opening.date().isoformat()+'.lock')):
-            run_once(cfg,root,now,True,opening)
+        if opening is not None and gate.acquire(False):
+            try:
+                if claim(root/'attempts'/(opening.date().isoformat()+'.lock')):run_once(cfg,root,now,True,opening)
+            finally:gate.release()
         clock.sleep(1 if cfg['mode']=='schedule' else 30)
 
 if __name__=='__main__':main()

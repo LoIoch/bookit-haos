@@ -1,3 +1,11 @@
+# 0.6.2
+
+- Configuration de place simplifiée : lien Bookit uniquement, extraction automatique des paramètres internes.
+- Arrêt explicite pour les places non reconnues ou ambiguës ; secours limité à la place ROUGE-059 déjà validée.
+- Suppression du laboratoire Windows, DPAPI, captures, menus console, code de podcasts et diagnostics obsolètes. Télémétrie regroupée et tests exclus de l'image Docker.
+- Tableau de bord : type d'exécution explicite, dernière place, grille repliable, paramètres internes masqués.
+- Documentation consolidée. Configuration utile, cache, historique, planification et verrous inchangés.
+
 # 0.6.1
 
 - Détection prudente des identifiants de place depuis la page publique.

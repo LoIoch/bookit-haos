@@ -1,24 +1,10 @@
-"""One verified MyUniCast login, then a Bookit dry run using the SAME session."""
-from datetime import date, timedelta
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
-import sys
-import requests
-import app
-import engine
-from bookit_legacy_diagnostic import filter_event
-from diagnostic import report
-from diagnostic_login import credentials, trace_response
-from local_credentials import Credentials
-import consent_page
-from myunicast.auth import prepare_login, complete_login, is_signed_in, fields
-from myunicast.http import checked_url
-from urllib.parse import urljoin
+"""Bookit transport: only the verified API and SAML relay; no final checkout."""
+from urllib.parse import urlsplit, urljoin
 from bs4 import BeautifulSoup
-import session_store
-from myunicast.extract import parse_courses
-from myunicast.http import Client, BASE, HTML_ACCEPT, UnicastError
+import app
+from telemetry import filter_event, trace_response
+from myunicast.auth import fields
+from myunicast.http import Client, BASE, HTML_ACCEPT, UnicastError, checked_url
 
 PUBLIC_API = {'/spaces/availability/grid', '/spaces/availability/booking/add', '/ajax/space/times'}
 SAML_PAIRS = {('idp.uliege.be','idp-fed.uliege.be'), ('idp.uliege.be','eu.libauth.com'), ('idp-fed.uliege.be','eu.libauth.com'), ('idp-fed.uliege.be','bookit.lib.uliege.be')}
@@ -101,105 +87,3 @@ class MemoryClient(Client):
                     raise UnicastError('Relais SAML inattendu.')
                 return self.request('POST',target,data=pairs)
         return response
-
-def bookit_test(session, events, today=None):
-    c=BookitDryRun(session,events)
-    today=today or date.today()
-    c.call('GET',app.SEAT)
-    for offset in (1,2,3):
-        day=today+timedelta(days=offset)
-        j=engine.post_json(app,c,'/spaces/availability/grid',engine.grid_params(app,day,c.log))
-        slots=engine.available(app,j,day)
-        events.append({'test':'bookit_grid','date':day.isoformat(),'available_count':len(slots)})
-        if slots: break
-    else:
-        events.append({'test':'bookit','result':'no_availability'});return
-    start=min(slots);end=slots[start][0]
-    events.append({'test':'selected_test_slot','date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':159820})
-    print(f'Panier temporaire de test : {day} {start:%H:%M}–{end:%H:%M}',flush=True)
-    b=engine.prepare(app,c,day,slots,start,end)
-    r=engine.auth_start(app,c,b)
-    # No second password submission; detect a new LDAP prompt explicitly.
-    r=app.auth(c,r,allow_password=False, consent_handler=lambda page: handle_consent(c,page,events))
-    engine.checkout_data(app,r)
-    events.append({'test':'bookit_checkout_ready','result':'success','sso_reused':True,'confirmation_sent':False})
-    print('Formulaire final atteint : SSO réutilisé. Aucune confirmation envoyée.',flush=True)
-
-def handle_consent(c,page,events):
-    if urlsplit(page.url).hostname != consent_page.HOST:return None
-    events.append({"test":"federated_consent_metadata",**consent_page.metadata(page)})
-    found=consent_page.classify(page)
-    if found is not None:
-        events.append({'test':'consent_remember_control','present':bool(found[1][4])})
-    result=consent_page.advance(c,page)
-    if result is not None:events.append({"test":"federated_consent","result":"accepted_locally"})
-    return result
-
-def run(events, ask=credentials, consent=input, booking=None):
-    print('Connexion MyUniCast puis Bookit avec la même session HTTP.',flush=True)
-    print('Une tentative LDAP. Aucune confirmation sans action explicite.',flush=True)
-    if consent('Autoriser ce test ? [o/N] ').strip().lower()!='o':
-        events.append({'test':'consent','result':'cancelled'});return
-    with TemporaryDirectory() as d:
-        c=MemoryClient(Path(d)/'session.cookies.txt',load=False)
-        if isinstance(ask,Credentials):
-            try:
-                restored=session_store.load(c.session.cookies)
-                events.append({'test':'session_cache_load','cookie_count':restored})
-            except (OSError,ValueError,TypeError,KeyError):
-                c.session.cookies.clear()
-                events.append({'test':'session_cache_load','result':'unavailable'})
-        attach_trace(c.session,events)
-        try:
-            r,f=prepare_login(c)
-            if f is not None:
-                creds=ask()
-                if not creds: events.append({'test':'login','result':'cancelled'});return
-                try: complete_login(c,r,f,*creds)
-                finally: creds=None
-            page=c.get(BASE+'/mes_cours')
-            signed=is_signed_in(page)
-            count=len(parse_courses(page.text,page.url)) if signed else 0
-            events.append({'test':'authenticated_courses','signed_in_marker':signed,'course_count':count,'status':page.status_code,'result':'success' if signed and count else 'not_confirmed'})
-            if not (signed and count):return
-            if isinstance(ask,Credentials):
-                try: stored=ask.verified()
-                except OSError: stored=False
-                events.append({"test":"credential_storage","saved":stored})
-            print(f'MyUniCast authentifié ({count} cours). Test Bookit...',flush=True)
-            (booking or bookit_test)(c.session,events)
-            if isinstance(ask,Credentials) and any(e.get('test')=='bookit_checkout_ready' and e.get('result')=='success' for e in events):
-                try:
-                    count=session_store.save(c.session.cookies)
-                    events.append({'test':'session_cache_save','cookie_count':count})
-                except (OSError,ValueError,TypeError):
-                    events.append({'test':'session_cache_save','result':'unavailable'})
-        except app.ProtocolError as e:
-            code=e.code if e.code in {'unknown_host','not_https','userinfo','unexpected_port','invalid_url','http_error','post_redirect','redirect_limit','sso_not_reused','saml_form','auth_page','auth_limit','ldap_choice_host','final_forbidden','post_forbidden','method_forbidden','consent_declined'} else 'other'
-            events.append({'test':'bookit_stop','code':code})
-            if code=='sso_not_reused' and isinstance(ask,Credentials):
-                try:session_store.reset()
-                except OSError:pass
-                events.append({'test':'session_cache','result':'fresh_login_next_run'})
-        except UnicastError as e:
-            events.append({'test':'unicast_stop','code':'ldap_not_accepted' if str(e).startswith('Connexion non acceptée') else 'unicast_error'})
-            if isinstance(ask,Credentials):
-                try:session_store.reset()
-                except OSError:pass
-        except engine.Stop:
-            events.append({'test':'bookit_stop','code':'unexpected_booking_or_checkout_structure'})
-        except requests.RequestException:
-            events.append({'test':'network','result':'error'})
-        finally:c.session.close()
-
-def main():
-    events=[{'test':'bookit_sso_started'}]
-    store=Credentials()
-    try: run(events,ask=store,consent=lambda _: "o")
-    except KeyboardInterrupt:events.append({'result':'interrupted'})
-    except Exception:events.append({'result':'unexpected_local_error'})
-    finally:
-        store.clear()
-        report(events,mode='MyUniCast original corrigé puis Bookit, session commune; aucun checkout; secrets exclus')
-
-if __name__=='__main__':main()

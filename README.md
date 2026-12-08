@@ -1,20 +1,27 @@
-# Bookit Auto ULiège — dépôt Home Assistant
+# Bookit Auto ULiège
 
-Projet personnel non officiel. Réservation d'une place individuelle, dans les limites du règlement de la bibliothèque. Version expérimentale 0.6.0, moteur HTTP validé sous Windows ; installation Docker/HAOS non encore validée.
+Application personnelle non officielle pour Home Assistant OS. Réserve une place individuelle Bookit via HTTPS, sans navigateur et sans check-in automatique. À utiliser uniquement si le règlement de la bibliothèque le permet, pour les créneaux réellement nécessaires.
 
-## Installation depuis GitHub
+## Installation
 
-1. Dans Home Assistant : Paramètres > Applications (ou Modules complémentaires) > magasin > menu ⋮ > Dépôts. Ajouter l'URL HTTPS du dépôt GitHub.
-2. Installer **Bookit Auto ULiège**, saisir les identifiants exclusivement dans la configuration privée de HAOS, puis choisir `diagnostic` pour le premier essai. Aucun checkout définitif en mode diagnostic.
+1. Dans Home Assistant, ouvrir le magasin des applications (modules complémentaires), puis **⋮ → Dépôts**.
+2. Ajouter `https://github.com/LoIoch/bookit-haos` et installer **Bookit Auto ULiège**.
+3. Dans Configuration, saisir ses identifiants ULiège et le lien Bookit de la place. Choisir les jours et les horaires.
+4. Effectuer un diagnostic depuis l'interface web, puis activer le mode `schedule` et le démarrage automatique si souhaité.
 
-Documentation de configuration : [DOCS.md](bookit_auto/DOCS.md).
+[Guide de configuration et utilisation](bookit_auto/DOCS.md) · [Historique des versions](bookit_auto/CHANGELOG.md)
 
-Pour une mise à jour, publier les fichiers modifiés dans ce dépôt et augmenter `version` dans `bookit_auto/config.yaml` (et la version par défaut du Dockerfile le cas échéant). HAOS peut alors proposer la mise à jour.
+**Mise à jour :** utiliser la fonction de mise à jour HAOS, sans désinstaller. Les réglages, rapports, caches et verrous existants sont conservés. Depuis 0.6.2, les anciens paramètres techniques de zone sont ignorés et retirés de la configuration.
 
-Ne jamais publier de mots de passe, cookies, rapports non vérifiés, fichiers HAR ou sauvegardes HAOS. Le mode par défaut est `idle`. Le dépôt ne contient pas de données de connexion personnelles.
+## Développement
 
-Version 0.5.1 : place configurable, jours individuels, horaires séparés semaine/samedi/dimanche et historique de diagnostics via Ingress. Après mise à jour, resélectionner explicitement les jours avant d’activer le mode schedule.
+Le moteur HTTP et les tests manuels de la version 0.6.1 ont fonctionné sur HAOS pour des places de deux bibliothèques. La version 0.6.2 retire les anciens outils Windows et simplifie la configuration ; elle est testée hors ligne avant publication. Le déclenchement automatique de cette version reste à vérifier en conditions réelles.
 
-Version 0.6.0 : préauthentification, vérifications limitées de la grille, chronométrage et tableau de bord. J+4 à 21 h. Mettre à jour sans désinstaller.
+```sh
+cd bookit_auto
+python -m pip install -r requirements.txt
+cd core
+python -m unittest discover -v
+```
 
-Version 0.6.1 : détection expérimentale des identifiants à partir du lien et test manuel depuis le tableau de bord.
+Ne jamais publier les identifiants, cookies, fichiers HAR, rapports bruts ou sauvegardes HAOS. Le mode par défaut est `idle`.

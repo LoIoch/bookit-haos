@@ -17,8 +17,10 @@ def number(v):
     return int(v) if isinstance(v,(str,int)) and not isinstance(v,bool) and re.fullmatch(r'[1-9]\d{0,8}',str(v)) else None
 
 def detect(page,requested):
-    p=urlsplit(page.url)
-    if p.scheme!='https' or p.hostname!='bookit.lib.uliege.be' or p.port not in (None,443) or p.username or p.password or p.path.rstrip('/')!='/seat/'+str(requested):
+    if not isinstance(getattr(page,'url',None),str):return None,{'page_verified':False}
+    try:p=urlsplit(page.url);port=p.port
+    except (ValueError,TypeError):return None,{'page_verified':False}
+    if p.scheme!='https' or p.hostname!='bookit.lib.uliege.be' or port not in (None,443) or p.username or p.password or p.path.rstrip('/')!='/seat/'+str(requested):
         return None,{'page_verified':False}
     soup=BeautifulSoup(page.text,'html.parser')
     candidates=set();counts={k:set() for k in ALIASES}

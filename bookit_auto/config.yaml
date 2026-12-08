@@ -1,5 +1,5 @@
 name: "Bookit Auto ULiège"
-version: "0.6.1"
+version: "0.6.2"
 slug: "bookit_auto"
 description: "Réservation personnelle configurable, en HTTP. Mode inactif par défaut."
 arch:
@@ -19,9 +19,6 @@ options:
   password: ""
   mode: idle
   seat_url: "https://bookit.lib.uliege.be/seat/159820"
-  equipment_id: 10407
-  group_id: 2839
-  location_id: 878
   trigger: "21:00"
   booking_days_ahead: 4
   monday: false
@@ -44,9 +41,6 @@ schema:
   password: password
   mode: list(idle|diagnostic|schedule)
   seat_url: str
-  equipment_id: int(1,999999999)
-  group_id: int(1,999999999)
-  location_id: int(1,999999999)
   trigger: str
   booking_days_ahead: int(1,4)
   monday: bool

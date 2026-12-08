@@ -1,3 +1,5 @@
-# Bookit Auto ULiège — 0.5.1 (préversion HAOS)
+# Bookit Auto ULiège
 
-Réservation personnelle d'une place configurable via son lien Bookit. Sept jours sélectionnables et trois plages horaires. Sans navigateur, sans check-in. Mode idle par défaut : aucune action. Mode diagnostic : panier temporaire et authentification, jamais de confirmation. Mode schedule : réservation réelle au créneau configuré, à 21 h par défaut. Historique local des rapports, consultable via l'interface web sécurisée par Ingress. Consulter DOCS.md avant activation.
+Réservation personnelle d'une place via son lien Bookit. Choisis les jours et les plages horaires : semaine, samedi et dimanche. Préparation avant 21 h, réservation à J+4 par défaut. Tableau de bord privé, diagnostics et test manuel explicite. Aucun navigateur, aucun check-in automatique.
+
+Consulter la documentation avant d'activer la planification. Respecter le règlement et réserver uniquement les places nécessaires.

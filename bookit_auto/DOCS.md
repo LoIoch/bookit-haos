@@ -1,42 +1,52 @@
-# Installation depuis un dépôt GitHub
+# Bookit Auto ULiège — guide d'utilisation
 
-Ajouter l’URL du dépôt dans le magasin des applications Home Assistant (menu ⋮ > Dépôts), puis installer Bookit Auto ULiège. Le premier build télécharge les dépendances, intégrées à l’image. Aucun besoin de Samba, SSH ni HACS.
+## Installation et mise à jour
 
-1. Saisir l'identifiant et le mot de passe dans Configuration. Le mot de passe est masqué dans l'interface, mais le Supervisor le fournit au programme dans `/data/options.json` : ce fichier et les sauvegardes doivent rester privés. DPAPI Windows n'est pas transférable. Les cookies autorisés sont chiffrés avec Fernet et une clé dérivée du mot de passe ; cela ne protège pas contre un administrateur ayant accès à la configuration et au cache.
-2. Mettre `mode: diagnostic`, sélectionner `booking_days_ahead` (1 à 4) et un intervalle si souhaité. Les valeurs vides choisissent le premier créneau libre de ce jour. Ce test peut bloquer temporairement un créneau, mais ne confirme jamais de réservation. Il s'exécute une seule fois à chaque démarrage en mode diagnostic.
-3. Si `consent_required` apparaît, examiner le consentement officiel Bookit/LibAuth. Seulement après avoir lu et accepté ce consentement, activer `consent_reviewed: true`. Le programme vérifie la structure officielle du formulaire et la présence du nom du service ; un formulaire inattendu s'arrête. La première acceptation dans Windows n'est pas transférée. Ne pas activer pour un consentement nouveau ou différent.
-4. Consulter les journaux. `bookit_checkout_ready: success` valide le parcours avant confirmation. `last-report.json` dans les données privées de l'app contient les mêmes métadonnées sans secrets.
-5. Seulement après validation et si les règles de la bibliothèque le permettent : configurer `start`, `end`, les horaires du samedi/dimanche, `booking_days_ahead`, les sept jours, `trigger`, et passer en mode `schedule`. Activer le démarrage automatique dans HAOS. Les horaires et jours sont ceux du jour réservé, pas du déclenchement. J+4 à 21 h est le réglage par défaut confirmé par le constat utilisateur. Tous les jours sont décochés par défaut : sélectionner uniquement les jours nécessaires, y compris après migration depuis 0.5.0. Europe/Brussels gère heure d'été/hiver. Pas de réservation de remplacement si le créneau exact est indisponible. La fenêtre de démarrage va de 30 secondes avant à 60 secondes après le déclenchement. Au-delà, aucun rattrapage.
+Ajouter le dépôt GitHub `https://github.com/LoIoch/bookit-haos` dans le magasin d'applications de Home Assistant, puis installer Bookit Auto ULiège. Le premier build intègre les dépendances Python. Aucun Samba, SSH, HACS ni navigateur requis.
 
-Le journal local persistant empêche une deuxième soumission de la même date par cette app et une deuxième tentative planifiée le même jour. Il ne voit pas les réservations manuelles/Windows. En cas d'incertitude, vérifier le compte Bookit, ne pas effacer le verrou avant vérification. Pas de check-in automatique. Ne réserver que lorsque nécessaire et dans les limites du service. Si le SSO a expiré, le programme tente une seule connexion LDAP par exécution. Une demande de connexion supplémentaire arrête la tentative et efface le cache ; aucun second mot de passe ni retry automatique. Pour modifier la configuration, arrêter/redémarrer l'app. Le mode idle désactive les opérations.
+Pour passer de 0.6.1 à 0.6.2, utiliser **Mettre à jour**, sans désinstaller. Les clés de configuration utiles sont inchangées, ainsi que `/data/bookit`. Les trois anciens identifiants techniques `equipment_id`, `group_id` et `location_id` ne sont plus requis ; ils sont ignorés si une ancienne configuration les contient encore. Si le Supervisor signale des champs obsolètes, enregistrer les options sans ces champs. Les rapports et verrous ne sont pas supprimés. Le build et la migration sur HAOS doivent être vérifiés après mise à jour.
 
-Préversion : moteur Windows confirmé par le serveur ; adaptateur Linux testé hors ligne, pas de build Docker ni d'installation HAOS vérifiés. La durée réelle de conservation du consentement n'est pas connue. Aucun identifiant/mot de passe dans l'archive.
+## Configuration
 
+| Réglage | Utilisation |
+| --- | --- |
+| Identifiant et mot de passe | Compte personnel ULiège. Saisir exclusivement dans HAOS. |
+| Place | Coller le lien `https://bookit.lib.uliege.be/seat/<numéro>` ou le numéro. |
+| Mode | `idle` : pause de la planification ; `diagnostic` : test au démarrage sans confirmation ; `schedule` : réservations réelles planifiées. Les tests manuels restent disponibles avec des identifiants valides. |
+| Jours | Cocher les jours à réserver, pas les jours de déclenchement. |
+| Horaires | Une plage pour les jours de semaine, une pour le samedi et une pour le dimanche. |
+| Déclenchement | 21:00 par défaut, heure Europe/Brussels. |
+| Anticipation | J+4 par défaut, modifiable de 1 à 4. |
+| Consentement | Activer uniquement après avoir lu et accepté le consentement officiel Bookit/LibAuth. |
+| Rétention | 100 rapports par défaut (10 à 365). |
 
-## Choisir une place
+Exemple : mardi à 21 h, J+4 correspond au samedi. Si samedi n'est pas coché, aucune tentative. Les plages doivent correspondre aux heures d'ouverture et aux créneaux disponibles. Il n'y a pas de réservation de remplacement si la plage exacte est indisponible. Après changement des options, redémarrer l'application. Activer le démarrage automatique pour une planification permanente.
 
-Coller dans `seat_url` le lien exact `/seat/<numéro>` de Bookit, ou le numéro. ROUGE-059 est la valeur initiale. Les paramètres avancés `equipment_id`, `group_id` et `location_id` correspondent à cette place ; pour une autre place ou une autre zone, vérifier les identifiants Bookit et les modifier si nécessaire. Aucun catalogue ou découverte automatique n’est revendiqué. La grille, le panier et l’URL de retour doivent correspondre à la place sélectionnée ; tester en mode diagnostic avant d’activer schedule. Le verrou de réservation demeure commun à chaque date, même si la place change.
+La détection extrait les identifiants de place, équipement, groupe et localisation depuis la page publique Bookit. Une autre zone de Santé-CHU et une autre bibliothèque ont été testées avec succès sur HAOS (0.6.1). Une correspondance ambiguë ou non reconnue arrête le moteur, sans recherche brute ni réservation d'une autre place. Seule ROUGE-059 (159820), dont les valeurs sont connues, dispose d'un secours limité si la page officielle correspond mais ne fournit pas de correspondance unique exploitable (zéro candidat, jamais plusieurs). La grille, le panier et l'URL de retour restent vérifiés avant confirmation.
 
-## Semaine, samedi et dimanche
+## Tableau de bord et tests
 
-Les champs `start`/`end` s’appliquent aux jours de semaine cochés. `saturday_start`/`saturday_end` et `sunday_start`/`sunday_end` sont indépendants (09:00–18:00 proposés pour le week-end, modifiables). Les horaires du blocus Santé-CHU du 7 décembre 2026 au 23 janvier 2027 sont décrits sur https://www.lib.uliege.be/cms/c_20652374/fr/blocus-bibliotheques-et-salles-d-etude. Ces plages sont des préférences, pas une garantie d’ouverture : le programme vérifie chaque créneau réel et n’envoie rien si la plage exacte n’est pas disponible ou autorisée. Réserver seulement selon les besoins et le règlement. Pour diagnostiquer un jour précis, régler temporairement `booking_days_ahead` afin qu’il corresponde à demain, après-demain, J+3 ou J+4.
+Cliquer sur **Ouvrir l'interface web**. Le tableau de bord affiche les réglages non sensibles, la prochaine réservation, les derniers résultats, les temps par étape et l'historique téléchargeable.
 
-## Diagnostics persistants
+Dans **Test manuel immédiat**, renseigner une place, une date (aujourd'hui à J+4) et une plage future. Deux possibilités :
 
-Dans la page de l’application, cliquer sur **Ouvrir l’interface web** après démarrage. Télécharger le dernier JSON ou un rapport historique. Les événements sont enregistrés progressivement dans `/data/bookit/reports/`, avec un indicateur `complete`; un rapport incomplet signale un arrêt avant la fin. Par défaut, 100 rapports sont conservés (option `log_retention`, 10–365). Seules les métadonnées de diagnostic filtrées sont enregistrées, pas les mots de passe, cookies, signatures, valeurs de session ou pages HTML. La page Ingress ne sert que ces rapports et n’accepte que le proxy Supervisor. Aucun port public ni envoi automatique vers GitHub. Vérifier tout rapport avant partage.
+- **Diagnostic sans confirmation** : teste la grille, le panier et l'authentification ; le panier peut bloquer temporairement un créneau, mais aucun checkout définitif n'est envoyé.
+- **Réserver réellement** : saisir `RESERVER` et cliquer explicitement. Cette réservation est réelle. Pour un essai, choisir un créneau autorisé et nécessaire ; annuler via Bookit ou son e-mail si le créneau ne sera pas utilisé.
 
-Le mode diagnostic ne confirme jamais de réservation et ignore les cases de jours : il permet de tester n’importe quel jour cible, y compris un jour décoché. En mode schedule, les cases s'appliquent au jour réservé. Après un changement des options, redémarrer l’application.
+Les tests manuels ne modifient ni la place habituelle ni le planning. Une seule opération à la fois, aucun test manuel dans les dix minutes précédant une ouverture planifiée. Le verrou de confirmation est commun à tous les modes et à toutes les places pour une date donnée, même après annulation externe ; choisir une date distincte d'une prochaine réservation planifiée. Le programme ne peut pas vérifier les réservations faites hors de cette application.
 
-## Préparation et robustesse (0.6.0)
+## Planification et sécurité
 
-- Le déclenchement reste 21 h par défaut. La préparation commence 30 s avant. À la fin de la préparation, aucune requête de grille n'est envoyée avant l'heure locale configurée. Si la préparation se termine plus de 60 s après l'ouverture, l'exécution est abandonnée ; pas de rattrapage tardif. Le verrou quotidien existant reste valable, y compris si l'application s'arrête pendant la préparation.
-- Au plus deux nouvelles lectures de grille (après 3 puis 5 secondes) si le créneau exact manque ou est inconnu, seulement dans les 20 premières secondes suivant l'ouverture. Pas de nouvelle vérification si un créneau est explicitement réservé/en attente, si le serveur refuse ou si une erreur HTTP apparaît. Aucun panier ni checkout n'est rejoué.
-- Les cookies sont sauvegardés dès la connexion validée, même si la place n'est pas disponible. En mode planifié, un cache vieux de plus d'une heure n'est pas réutilisé : la connexion LDAP se fait avant l'ouverture. Une seule soumission de mot de passe par tentative, arrêt si le service demande un nouveau consentement non autorisé ou une authentification interactive.
-- Les rapports incluent un temps monotone par étape, l'horodatage des événements et `http_elapsed_ms` (temps jusqu'aux en-têtes HTTP, pas tout le traitement). Le tableau de bord présente le prochain jour, les créneaux, le dernier résultat et l'historique. Une exécution interrompue après la soumission est signalée comme incertaine ; vérifier Bookit avant tout nouvel essai. Les réglages restent dans Configuration HAOS, aucun secret affiché dans l'interface web.
-- La mise à jour conserve les options de 0.5.2, le dossier `/data/bookit`, les verrous et les rapports. Ne pas désinstaller. Vérifier la première tentative réelle après mise à jour. Aucun check-in automatique.
+- Préparation 30 secondes avant l'heure choisie ; aucune consultation de la grille cible avant cette heure. Démarrage possible jusqu'à 60 secondes après, sans rattrapage ultérieur. Une tentative planifiée au maximum par jour.
+- Jusqu'à deux nouvelles consultations de grille, après 3 puis 5 secondes, uniquement si les créneaux manquent ou sont inconnus dans les 20 premières secondes. Aucune répétition en cas d'occupation explicite, d'erreur HTTP ou de refus du serveur. Aucun panier ni checkout rejoué.
+- Une soumission de mot de passe par exécution. Si le service demande un second LDAP, un MFA ou un consentement nouveau/inattendu, arrêt. En mode planifié, cache de plus d'une heure non réutilisé. Cookies sauvegardés dès la connexion validée, même si le créneau est indisponible.
+- Une seule confirmation possible par date grâce au verrou persistant ; si la réponse est perdue ou inconnue, vérifier le compte Bookit, ne pas relancer ou effacer le verrou avant vérification. Pas de check-in automatique.
+- Les règles de réservation, disponibilités et limitations Bookit sont toujours respectées ; aucun contournement.
 
-## V0.6.1 — choix de place et test manuel
+Le mot de passe est masqué dans l'interface HAOS, mais accessible au programme dans `/data/options.json`. Protéger cette configuration et ses sauvegardes. Les cookies SSO autorisés sont chiffrés avec Fernet et une clé dérivée du mot de passe ; un administrateur ayant accès à la configuration et au cache pourrait les déchiffrer. Aucun cookie de panier Bookit n'est conservé.
 
-Coller le lien de la place dans `seat_url`. L'application tente d'extraire les identifiants du HTML/JavaScript officiel au moment de la préparation ; si la correspondance est unique, elle utilise ces valeurs. Sinon, elle conserve les identifiants avancés existants comme candidat de secours, validé par la grille et le panier. Aucune recherche brute d'identifiants. Si une autre zone n'est pas reconnue, le test s'arrête sans confirmation ; transmettre le rapport `seat_discovery`. Le format de la page publique n'a pas encore été vérifié en direct pour cette nouvelle extraction.
+Les rapports sont écrits progressivement dans `/data/bookit/reports/`, avec le dernier rapport dans `/data/bookit/last-report.json`. `complete: false` signifie exécution interrompue ou en cours. Les champs `elapsed_ms`, `duration_ms` et `http_elapsed_ms` distinguent temps global, étapes et réponse HTTP (jusqu'aux en-têtes). Le tableau de bord est accessible uniquement via Ingress ; les actions POST manuelles exigent un jeton de sécurité. Aucun envoi automatique de rapport. Vérifier tout rapport avant partage.
 
-Dans l'interface web, **Test manuel immédiat** : saisir un lien, une date et un intervalle. Le diagnostic ne confirme jamais ; pour une réservation réelle saisir `RESERVER` et cliquer Réserver réellement. Annuler ensuite depuis le courriel officiel ou Bookit. Une réservation réelle est limitée à une soumission par date, tous modes confondus : choisir une date différente du planning, car le verrou n'est pas effacé automatiquement lors d'une annulation externe. Aucune modification du planning, du lien enregistré ni des identifiants. Les tests manuels sont bloqués pendant une opération ou dans les dix minutes avant une ouverture planifiée. Ne réserver que selon le règlement et les besoins réels.
+## Développement et validation
+
+`python -m unittest discover -v` depuis `bookit_auto/core` après installation des dépendances. Les tests ne contactent pas les serveurs et ne réservent aucune place. Le moteur HTTPS et la détection interbibliothèques ont été validés par les essais réels de 0.6.1 ; le nettoyage 0.6.2 est testé localement, pas encore sur un nouveau build HAOS. Le code historique Windows reste disponible dans l'historique Git, mais n'est plus inclus dans l'application.

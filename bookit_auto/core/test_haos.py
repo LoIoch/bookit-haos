@@ -2,6 +2,7 @@ import unittest, tempfile, json
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch, MagicMock
+from types import SimpleNamespace
 from requests.cookies import RequestsCookieJar, create_cookie
 import haos, app, engine
 
@@ -43,7 +44,8 @@ class HAOSTest(unittest.TestCase):
         from datetime import date
         day=date(2026,12,11);start=datetime(2026,12,11,17,30);end=datetime(2026,12,11,22)
         cfg=self.cfg();events=[]
-        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient') as client,patch.object(haos.diag,'attach_trace'),patch.object(haos,'prepare_login',return_value=(MagicMock(),None)),patch.object(haos,'is_signed_in',return_value=True),patch.object(haos,'parse_courses',return_value=[{}]),patch.object(haos.diag,'BookitDryRun'),patch.object(haos.engine,'post_json',return_value={}),patch.object(haos.engine,'available',return_value={start:(end,'dummy')}),patch.object(haos.engine,'grid_diagnostics',return_value=[]),patch.object(haos.engine,'prepare'),patch.object(haos.engine,'auth_start'),patch.object(haos.app,'auth'),patch.object(haos.engine,'checkout_data',return_value=[('returnUrl','/seat/159820'),('logoutUrl','logout'),('session','1')]),patch.object(haos.Cache,'save',return_value=0),patch.object(haos.reservation,'submit_once') as submit:
+        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient') as client,patch.object(haos.diag,'attach_trace'),patch.object(haos,'prepare_login',return_value=(MagicMock(),None)),patch.object(haos,'is_signed_in',return_value=True),patch.object(haos,'parse_courses',return_value=[{}]),patch.object(haos.diag,'BookitDryRun') as transport,patch.object(haos.engine,'post_json',return_value={}),patch.object(haos.engine,'available',return_value={start:(end,'dummy')}),patch.object(haos.engine,'grid_diagnostics',return_value=[]),patch.object(haos.engine,'prepare'),patch.object(haos.engine,'auth_start'),patch.object(haos.app,'auth'),patch.object(haos.engine,'checkout_data',return_value=[('returnUrl','/seat/159820'),('logoutUrl','logout'),('session','1')]),patch.object(haos.Cache,'save',return_value=0),patch.object(haos.reservation,'submit_once') as submit:
+            transport.return_value.call.return_value=SimpleNamespace(url='https://bookit.lib.uliege.be/seat/159820',text='<script>var a={seatId:159820,eid:10407,gid:2839,lid:878}</script>')
             haos.perform(cfg,Path(d),events,datetime(2026,12,8,21,tzinfo=haos.TZ),live)
             self.assertTrue(any(x.get('test')=='bookit_checkout_ready' for x in events))
             if live:submit.assert_called_once()
@@ -75,7 +77,10 @@ class HAOSTest(unittest.TestCase):
         cfg=self.cfg(seat_url='https://bookit.lib.uliege.be/seat/12345',equipment_id=99,group_id=22,location_id=3)
         original=dict(app.IDS)
         try:
-            app.configure_seat(cfg['ids'])
+            self.assertEqual(cfg['ids'],{'seat_id':12345})
+            app.select_seat(12345)
+            self.assertEqual(app.IDS,{'seat_id':12345})
+            app.configure_seat({'eid':99,'gid':22,'lid':3,'seat_id':12345})
             self.assertEqual(app.SEAT,'https://bookit.lib.uliege.be/seat/12345')
             self.assertEqual(app.IDS,{'eid':99,'gid':22,'lid':3,'seat_id':12345})
             self.assertEqual(engine.grid_fields(app,datetime(2026,12,9).date())['seatId'],12345)

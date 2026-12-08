@@ -10,16 +10,7 @@ configuration:
     description: idle = attente ; diagnostic = un panier test au démarrage sans confirmation ; schedule = réservation réelle planifiée.
   seat_url:
     name: Place à réserver (lien Bookit)
-    description: Coller le lien https://bookit.lib.uliege.be/seat/... ou son numéro. Par défaut ROUGE-059. Tester tout changement en mode diagnostic.
-  equipment_id:
-    name: Identifiant équipement (avancé)
-    description: Valeur par défaut de la place ROUGE-059. Peut devoir être modifiée pour une autre place.
-  group_id:
-    name: Identifiant groupe (avancé)
-    description: Valeur de la zone rouge de Santé-CHU par défaut. Ne pas deviner pour une autre zone.
-  location_id:
-    name: Identifiant bibliothèque (avancé)
-    description: 878 pour Santé-CHU. Pour une autre bibliothèque, utiliser la valeur Bookit correspondante.
+    description: Coller le lien https://bookit.lib.uliege.be/seat/... ou son numéro. Les identifiants de zone et de bibliothèque sont détectés automatiquement. Tester tout changement en diagnostic.
   trigger:
     name: Heure du déclenchement
     description: Heure belge HH:MM, 21:00 par défaut.

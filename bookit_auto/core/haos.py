@@ -15,7 +15,7 @@ from myunicast.http import BASE, UnicastError
 
 TZ = ZoneInfo('Europe/Brussels')
 DATA = Path('/data')
-VERSION = '0.6.1'
+VERSION = '0.6.2'
 DAY_KEYS=('monday','tuesday','wednesday','thursday','friday','saturday','sunday')
 import report_web
 import scheduling
@@ -55,11 +55,7 @@ def options(raw):
         'saturday':interval('saturday_start','saturday_end',('09:00','18:00'),mode=='schedule' and 6 in days),
         'sunday':interval('sunday_start','sunday_end',('09:00','18:00'),mode=='schedule' and 7 in days),
     }
-    seat=raw.get('seat_url','https://bookit.lib.uliege.be/seat/159820')
-    m=re.fullmatch(r'(?:https://bookit\.lib\.uliege\.be/seat/)?([1-9]\d{0,8})/?',seat.strip()) if isinstance(seat,str) else None
-    if not m:raise ValueError('invalid_seat_url')
-    ids={'seat_id':int(m.group(1)), 'eid':raw.get('equipment_id',10407),'gid':raw.get('group_id',2839),'lid':raw.get('location_id',878)}
-    if any(type(v) is not int or not 1<=v<=999999999 for v in ids.values()):raise ValueError('invalid_seat_ids')
+    ids={'seat_id':seat_resolver.seat_id(raw.get('seat_url','https://bookit.lib.uliege.be/seat/159820'))}
     consent=raw.get('consent_reviewed',False)
     if type(consent) is not bool:raise ValueError('invalid_consent')
     retention=raw.get('log_retention',100)
@@ -170,7 +166,7 @@ def perform(cfg,root,events,now,live=False,opening=None):
     day=target_for(opening or now,cfg)
     if live and (root/'bookings'/(day.isoformat()+'.json')).exists():
         events.append({'test':'booking_confirmation','result':'duplicate_guard'});return
-    app.configure_seat(cfg['ids'])
+    app.select_seat(cfg['ids']['seat_id'])
     cache=Cache(root,cfg)
     with TemporaryDirectory() as d:
         c=diag.MemoryClient(Path(d)/'unused',load=False)
@@ -196,14 +192,15 @@ def perform(cfg,root,events,now,live=False,opening=None):
             transport=diag.BookitDryRun(c.session,events)
             with scheduling.phase(events,'warmup'):
                 seat_page=transport.call('GET',app.SEAT)
-                found,metadata=seat_resolver.detect(seat_page,cfg['ids']['seat_id']) if isinstance(getattr(seat_page,'url',None),str) else (None,{'page_verified':False})
-                events.append({'test':'seat_discovery',**metadata,'source':'page' if found else 'configured_fallback','ids':found or cfg['ids']})
-                if isinstance(getattr(seat_page,'url',None),str) and (not metadata.get('page_verified') or metadata.get('candidate_count',0)>1):
-                    events.append({'test':'booking','result':'seat_metadata_ambiguous'});return
-                if found:
-                    cfg={**cfg,'ids':found};app.configure_seat(found)
-                # Configured fallback is never trusted blindly: exact seat in grid,
-                # all four IDs in cart, return URL and checkout are validated.
+                found,metadata=seat_resolver.detect(seat_page,cfg['ids']['seat_id'])
+                # Preserve the historically verified default only if the page itself matches.
+                source='page'
+                if found is None and metadata.get('page_verified') and metadata.get('candidate_count')==0 and cfg['ids']['seat_id']==159820:
+                    found={'seat_id':159820,'eid':10407,'gid':2839,'lid':878};source='known_default'
+                events.append({'test':'seat_discovery',**metadata,'source':source if found else 'unresolved','ids':found})
+                if found is None:
+                    events.append({'test':'booking','result':'seat_metadata_ambiguous' if metadata.get('candidate_count',0)>1 else 'seat_metadata_unresolved'});return
+                cfg={**cfg,'ids':found};app.configure_seat(found)
             if opening is not None:
                 with scheduling.phase(events,'wait_opening'):
                     allowed=scheduling.wait_open(opening,lambda:datetime.now(TZ),sleep=clock.sleep)

@@ -10,7 +10,7 @@ NAME=re.compile(r'[0-9]{8}T[0-9]{6}-[a-f0-9]{8}\.json')
 DAYS=('Lun','Mar','Mer','Jeu','Ven','Sam','Dim')
 MODES={'idle':'En pause','diagnostic':'Diagnostic (sans confirmation)','schedule':'Automatique','invalid':'Configuration invalide'}
 PHASES={'authentication':'Connexion ULiège','warmup':'Préparation HTTP','wait_opening':'Attente de l’ouverture','grid':'Disponibilités','cart':'Panier','bookit_sso':'Connexion Bookit','checkout':'Confirmation'}
-FAILURES={'manual_start_passed':'Heure de début dépassée','seat_metadata_ambiguous':'Identification de la place ambiguë','unavailable':'Aucune disponibilité','requested_interval_unavailable':'Créneau indisponible','opening_window_missed':'Fenêtre d’ouverture dépassée','booking_limit':'Limite de réservation','server_refused':'Demande refusée par Bookit','consent_declined':'Consentement requis','sso_not_reused':'Session SSO expirée','auth_page':'Authentification interactive nécessaire','http_error':'Erreur HTTP','unexpected_structure':'Réponse Bookit inattendue','not_confirmed':'Connexion non confirmée','duplicate_guard':'Date déjà soumise','error':'Erreur réseau','invalid':'Configuration invalide','stopped':'Erreur locale'}
+FAILURES={'seat_metadata_unresolved':'Place non reconnue — vérifier le lien','manual_start_passed':'Heure de début dépassée','seat_metadata_ambiguous':'Identification de la place ambiguë','unavailable':'Aucune disponibilité','requested_interval_unavailable':'Créneau indisponible','opening_window_missed':'Fenêtre d’ouverture dépassée','booking_limit':'Limite de réservation','server_refused':'Demande refusée par Bookit','consent_declined':'Consentement requis','sso_not_reused':'Session SSO expirée','auth_page':'Authentification interactive nécessaire','http_error':'Erreur HTTP','unexpected_structure':'Réponse Bookit inattendue','not_confirmed':'Connexion non confirmée','duplicate_guard':'Date déjà soumise','error':'Erreur réseau','invalid':'Configuration invalide','stopped':'Erreur locale'}
 CSS='''label{display:block;margin:8px 0;font-weight:600}input{display:block;width:100%;padding:10px;border:1px solid #9aabba;border-radius:8px;background:inherit;color:inherit;font:inherit;margin-top:4px}button{cursor:pointer;font:inherit}*{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#f2f5f8;color:#182738}main{max-width:980px;margin:auto;padding:20px}h1{font-size:25px;margin:0}h2{font-size:17px;margin:0 0 12px}p{margin:8px 0}.sub{color:#5d7186;font-size:13px}.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.card{background:white;border:1px solid #dfe6ed;border-radius:14px;padding:16px;margin-bottom:12px;min-width:0}.big{font-size:20px;font-weight:650;overflow-wrap:anywhere}.tag{display:inline-block;padding:3px 9px;border-radius:6px;background:#e8eef5;font-size:13px;font-weight:600}.ok{background:#d9efe6;color:#146246}.bad{background:#fce5e2;color:#8f2d2b}.warn{background:#fff0d6;color:#825211}.days{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0}.day{padding:5px 8px;border:1px solid #dfe6ed;border-radius:6px}.chosen{background:#d9efe6;color:#146246;font-weight:bold}.line{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid #e8edf2}.line:last-child{border:0}.btn{display:inline-block;padding:8px 12px;border:1px solid #aebdcb;border-radius:8px;color:inherit;text-decoration:none;margin:4px 4px 4px 0}.primary{background:#245d85;color:white;border-color:#245d85}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:9px 5px;border-bottom:1px solid #dfe6ed}th{color:#5d7186}td:last-child{white-space:nowrap}.scroll{overflow-x:auto}a{color:inherit} .foot{font-size:12px;color:#5d7186} @media(prefers-color-scheme:dark){body{background:#14202b;color:#e5edf6}.card{background:#1e2d3b;border-color:#354858}.sub,.foot,th{color:#a7bacb}.line,th,td,.day{border-color:#354858}.tag{background:#354858}.ok,.chosen{background:#214939;color:#a8e8ce}.bad{background:#542e32;color:#ffc0bf}.warn{background:#513f24;color:#ffe1a1}}'''
 
 def valid_report_name(name):return bool(NAME.fullmatch(name))
@@ -51,7 +51,9 @@ def summarize(report):
     if opened and type(opened.get('elapsed_ms')) in (int,float) and type(report.get('duration_ms')) in (int,float):
         finish=result.get('elapsed_ms') if result.get('result')=='confirmed' else report['duration_ms']
         if type(finish) in (int,float):after_open=max(0,finish-opened['elapsed_ms']+max(0,opened.get('delay_ms',0)))
-    return {'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':started.get('seat_id'),'start':started.get('start'),'end':started.get('end'),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'phases':phases,'free':free,'total':len(slots),'slots':slots}
+    manual=next((e for e in events if e.get('test')=='manual_test'),None)
+    execution=('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
+    return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':started.get('seat_id'),'start':started.get('start'),'end':started.get('end'),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'phases':phases,'free':free,'total':len(slots),'slots':slots}
 
 def line(key,val):return f'<div class="line"><span>{safe(key)}</span><strong>{safe(val)}</strong></div>'
 def tag(label,kind=''):return f'<span class="tag {kind}">{safe(label)}</span>'
@@ -67,7 +69,7 @@ def dashboard(root,status,csrf=None,notice=None):
     mode=status.get('mode','invalid');plans=status.get('plans',[])
     parts=['<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Bookit Auto</title><style>'+CSS+'</style><main><div class="top"><div><h1>Bookit Auto ULiège</h1><div class="sub">Version '+safe(status.get('version'))+' · Europe/Brussels · Interface locale privée</div></div><a class="btn" href="./">Actualiser</a></div>']
     if notice:parts.append('<section class="card">'+tag(notice,'warn')+'</section>')
-    parts.append('<div class="grid"><section class="card"><h2>Mode de fonctionnement</h2><div class="big">'+safe(MODES.get(mode,'Inconnu'))+'</div>'+line('Place',status.get('seat_id'))+line('Déclenchement',status.get('trigger'))+line('Anticipation','J+'+str(status.get('offset','—')))+'<p class="sub">Les réglages et identifiants se modifient dans Configuration de l’application HAOS.</p></section>')
+    parts.append('<div class="grid"><section class="card"><h2>Mode de fonctionnement</h2><div class="big">'+safe(MODES.get(mode,'Inconnu'))+'</div>'+line('Place',status.get('seat_id'))+line('Déclenchement',status.get('trigger'))+line('Anticipation','J+'+str(status.get('offset','—')))+'<p class="sub">Modifie le lien de la place et les horaires dans Configuration HAOS. La zone et la bibliothèque sont détectées automatiquement.</p></section>')
     parts.append('<section class="card"><h2>Prochaine réservation</h2>')
     if plans:
         p=plans[0];parts.append('<div class="big">'+safe(date_label(p['target']))+'</div>'+line('Créneau',p['start']+' – '+p['end'])+line('Ouverture',date_label(p['opening']))+'<p class="sub">Préparation 30 secondes avant.</p>')
@@ -86,15 +88,15 @@ def dashboard(root,status,csrf=None,notice=None):
         parts.append('</section>')
     parts.append('<section class="card"><h2>Dernière exécution</h2>')
     if latest:
-        v=latest;parts.append(tag(v['label'],v['kind'])+line('Type','Test manuel' if v['manual'] else 'Planification / diagnostic')+line('Date du rapport',date_label(v['time']))+line('Date réservée',date_label(v['target']))+line('Créneau',f"{v['start'] or '—'} – {v['end'] or '—'}")+line('Durée totale',duration(v['duration']))+line('Ouverture → confirmation / fin',duration(v['after_open']))+line('Réponses HTTP',v['http'])+line('Créneaux libres / vus',f"{v['free']} / {v['total']}")+'<p><a class="btn primary" href="last-report.json">Télécharger le dernier JSON</a></p>')
+        v=latest;parts.append(tag(v['label'],v['kind'])+line('Type',v['execution'])+line('Date du rapport',date_label(v['time']))+line('Date réservée',date_label(v['target']))+line('Place',v['seat'])+line('Créneau',f"{v['start'] or '—'} – {v['end'] or '—'}")+line('Durée totale',duration(v['duration']))+line('Ouverture → confirmation / fin',duration(v['after_open']))+line('Réponses HTTP',v['http'])+line('Créneaux libres / vus',f"{v['free']} / {v['total']}")+'<p><a class="btn primary" href="last-report.json">Télécharger le dernier JSON</a></p>')
         if v['phases']:
             parts.append('<h2>Chronométrage des étapes</h2>'+''.join(line(name,duration(ms)) for name,ms in v['phases']))
         if v['slots']:
-            parts.append('<h2>Dernière grille</h2><div class="scroll"><table><thead><tr><th>Début</th><th>Fin</th><th>État</th></tr></thead><tbody>')
+            parts.append('<details><summary>Dernière grille de disponibilités</summary><div class="scroll"><table><thead><tr><th>Début</th><th>Fin</th><th>État</th></tr></thead><tbody>')
             for s in v['slots'][:96]:
                 state=s.get('state');label,kind={'free':('Libre','ok'),'reserved':('Réservé','bad'),'pending':('En attente','warn')}.get(state,('Inconnu','warn'))
                 parts.append('<tr><td>'+safe(str(s.get('start',''))[11:16])+'</td><td>'+safe(str(s.get('end',''))[11:16])+'</td><td>'+tag(label,kind)+'</td></tr>')
-            parts.append('</tbody></table></div>')
+            parts.append('</tbody></table></div></details>')
     else:parts.append('<p>Aucun diagnostic pour le moment.</p>')
     parts.append('</section><section class="card"><h2>Prochaines dates sélectionnées</h2>')
     if plans:
@@ -102,8 +104,8 @@ def dashboard(root,status,csrf=None,notice=None):
         for p in plans:parts.append('<tr><td>'+safe(date_label(p['target']))+'</td><td>'+safe(p['start']+' – '+p['end'])+'</td><td>'+safe(date_label(p['opening']))+'</td></tr>')
         parts.append('</tbody></table></div>')
     else:parts.append('<p>Aucune date à venir en mode actuel.</p>')
-    parts.append('</section><section class="card"><h2>Historique des rapports</h2><div class="scroll"><table><thead><tr><th>Exécution</th><th>Résultat</th><th>Durée</th><th>Rapport</th></tr></thead><tbody>')
-    for name,v in reports:parts.append('<tr><td>'+safe(date_label(v['time']))+'</td><td>'+tag(v['label'],v['kind'])+(' · Manuel' if v['manual'] else '')+'</td><td>'+safe(duration(v['duration']))+'</td><td><a href="reports/'+safe(name)+'">JSON</a></td></tr>')
+    parts.append('</section><section class="card"><h2>Historique des rapports</h2><div class="scroll"><table><thead><tr><th>Exécution</th><th>Type</th><th>Résultat</th><th>Durée</th><th>Rapport</th></tr></thead><tbody>')
+    for name,v in reports:parts.append('<tr><td>'+safe(date_label(v['time']))+'</td><td>'+safe(v['execution'])+'</td><td>'+tag(v['label'],v['kind'])+'</td><td>'+safe(duration(v['duration']))+'</td><td><a href="reports/'+safe(name)+'">JSON</a></td></tr>')
     parts.append('</tbody></table></div></section><p class="foot">Rapports locaux sans mot de passe, cookies ni jetons. Aucun envoi automatique. Aucune confirmation répétée automatiquement ; en cas de résultat incertain, vérifier Bookit.</p></main></html>')
     return ''.join(parts).encode('utf-8')
 

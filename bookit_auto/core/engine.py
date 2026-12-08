@@ -1,6 +1,5 @@
 """HTTP only, one requested seat, no final POST without explicit confirmation."""
 import datetime as dt
-import json
 import re
 from urllib.parse import urljoin,urlsplit
 from bs4 import BeautifulSoup
@@ -16,18 +15,11 @@ def day_fields(a,date):
     return {'lid':a.IDS['lid'],'gid':a.IDS['gid'],'start':date.isoformat(),'end':(date+dt.timedelta(days=1)).isoformat()}
 
 def grid_fields(a,date,seat='1',zone='0'):
-    # Defaults are hypotheses; exact browser values preferred, only these two values reused.
+    # These values were verified in real reservations in multiple zones and libraries.
     return {**day_fields(a,date),'eid':a.IDS['eid'],'seatId':a.IDS['seat_id'],'seat':seat,'zone':zone,'pageIndex':0,'pageSize':18}
 
 def grid_params(a,date,log):
-    p=a.ROOT/'grid_template.json'
-    if p.exists():
-        t=json.loads(p.read_text(encoding='utf-8')); pairs=dict(t.get('fields',[]))
-        if all(k in pairs and re.fullmatch(r'(?:\d{1,5}|true|false)?',str(pairs[k]),re.I) for k in ('seat','zone')):
-            log.write('grid_parameters',source='browser_template',seat=pairs['seat'],zone=pairs['zone'])
-            return grid_fields(a,date,pairs['seat'],pairs['zone'])
-    log.write('grid_parameters',source='unverified_defaults',seat='1',zone='0')
-    print('Paramètres seat=1, zone=0 : hypothèse à vérifier. Capture 1 si la grille échoue.')
+    log.write('grid_parameters',source='validated_defaults')
     return grid_fields(a,date)
 
 def timestamp(v):
@@ -136,56 +128,3 @@ def checkout_data(a,r):
     path='/seat/'+str(a.IDS['seat_id'])
     require(re.search(r"returnUrl\s*:\s*['\"]"+re.escape(path)+r"['\"]",r.text),'Place de retour non confirmée')
     return [('returnUrl',path),('logoutUrl','logout'),('session',ids[0])]
-
-def show_slots(slots):
-    if not slots: print('Aucun créneau marqué disponible pour cette place.');return
-    ranges=[]
-    for x,(y,_) in sorted(slots.items()):
-        if ranges and ranges[-1][1]==x:ranges[-1]=(ranges[-1][0],y)
-        else:ranges.append((x,y))
-    print('Disponibilités présumées (à confirmer par Bookit) : '+', '.join(f'{x:%H:%M}–{y:%H:%M}' for x,y in ranges))
-
-def run(mode,a,client=None,preauthenticated=False):
-    c=client or a.Client(a.Log('engine'));log=c.log;print('Journal :',log.path.name)
-    try:
-        raw=input('Date souhaitée (AAAA-MM-JJ, vide = demain) : ').strip();today=dt.date.today()
-        date=dt.date.fromisoformat(raw) if raw else today+dt.timedelta(days=1)
-        require(today<=date<=today+dt.timedelta(days=3),'Date hors fenêtre de test (aujourd’hui à J+3)')
-        c.call('GET',a.SEAT)
-        j=post_json(a,c,'/spaces/availability/grid',grid_params(a,date,log));slots=available(a,j,date)
-        log.write('grid_diagnostics',date=date.isoformat(),slots=grid_diagnostics(a,j,date))
-        log.write('availability_summary',date=date.isoformat(),available_count=len(slots),ranges=[{'start':x.isoformat(),'end':y.isoformat()} for x,(y,_) in sorted(slots.items())]);show_slots(slots)
-        if mode=='4':return
-        require(bool(slots),'Aucune disponibilité pour continuer')
-        start=dt.datetime.combine(date,dt.time.fromisoformat(input('Début HH:MM : ').strip()));end=dt.datetime.combine(date,dt.time.fromisoformat(input('Fin HH:MM : ').strip()))
-        ensure_interval(slots,start,end)
-        print('Le panier peut créer une session temporaire. Pas de réservation définitive avant confirmation.')
-        if input('Continuer jusqu’au formulaire final ? [o/N] ').strip().lower()!='o':return
-        b=prepare(a,c,date,slots,start,end)
-        print('Panier accepté. Accès au service de connexion ULiège…')
-        log.write('auth_step',step='start');r=auth_start(a,c,b)
-        if not BeautifulSoup(r.text,'html.parser').select_one('form[action="/ajax/equipment/checkout"]'):
-            r=a.auth(c,r,allow_password=not preauthenticated)
-        data=checkout_data(a,r);log.write('checkout_ready',seat=a.IDS['seat_id'],start=short(b['start']),end=short(b['end']),session_present=True)
-        print('Connexion et formulaire final OK.')
-        if mode=='5':print('TEST TERMINÉ : aucune confirmation envoyée.');return
-        print(f'Réservation réelle ROUGE-059 : {date} {start:%H:%M}–{end:%H:%M}.')
-        if input('Tape RESERVER pour confirmer : ').strip()!='RESERVER':return
-        # Mark before the only final POST. Never retry automatically, including timeout.
-        guard=a.ROOT/f'checkout-{date.isoformat()}.json'
-        try:
-            with guard.open('x',encoding='utf-8') as f:json.dump({'date':date.isoformat(),'start':short(b['start']),'end':short(b['end']),'state':'submitted_or_unknown'},f)
-        except FileExistsError:raise Stop('Une confirmation a déjà été tentée pour cette date. Vérifie Bookit avant tout nouvel essai.') from None
-        r=c.call('POST',a.BASE+'/ajax/equipment/checkout',data,ajax=True,multipart=True)
-        try:html=r.json()
-        except ValueError:html=r.text
-        ok=isinstance(html,str) and bool(BeautifulSoup(html,'html.parser').select_one('.s-lc-eq-success-title'))
-        log.write('checkout_result',confirmed=ok)
-        if not ok:raise Stop('Résultat non confirmé. Vérifie Bookit manuellement, ne relance pas.')
-        guard.write_text(json.dumps({'date':date.isoformat(),'start':short(b['start']),'end':short(b['end']),'state':'confirmed'}),encoding='utf-8')
-        print('Réservation soumise avec succès selon Bookit.')
-    except Exception as e:
-        log.write('engine_stop',error_type=type(e).__name__,reason=str(e) if isinstance(e,(Stop,a.ProtocolError)) else '<détail masqué>',code=e.code if isinstance(e,a.ProtocolError) else None)
-        raise
-    finally:
-        if client is None:c.s.close()

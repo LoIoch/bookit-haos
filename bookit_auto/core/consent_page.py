@@ -1,5 +1,5 @@
 """Handle only a recognizable official consent form; explicit decision, no exported values."""
-from urllib.parse import urlsplit,urljoin,urlunsplit,urlencode
+from urllib.parse import urlsplit,urljoin
 import re
 from bs4 import BeautifulSoup
 
@@ -52,21 +52,3 @@ def metadata(response):
     path=urlsplit(response.url).path.lower()
     txt=soup.get_text(' ',strip=True).casefold()
     return {'consent_route':official(response.url),'consent_words':any(x in txt for x in ('consentement','consent','attributs','attributes')), 'forms':[{'fields':[{'known_name':e['name'] if e['name'] in KEYS else ('remember_checkbox' if remember_box(e,soup) else 'other'),'kind':e.get('type') if e.get('type') in ('hidden','submit','checkbox','password','text') else 'other'} for e in f.select('input[name],button[name]')]} for f in soup.find_all('form')[:4]]}
-
-def advance(c,response,ask=input):
-    found=classify(response)
-    if found is None:return None
-    soup,(_,target,hidden,button,boxes)=found
-    print('\nPage de consentement officielle ULiège (affichage local uniquement) :',flush=True)
-    # Never export this content to the diagnostic report or clipboard.
-    print(soup.get_text(' ',strip=True)[:12000],flush=True)
-    answer=ask('Accepter le partage indique ci-dessus ? [o/N] ').strip().lower()
-    if answer!='o':
-        import app
-        raise app.ProtocolError('consent_declined','Consentement non donne.')
-    pairs=hidden+[(button['name'],button.get('value',''))]
-    if boxes:
-        print('Se souvenir du choix : coche automatiquement.',flush=True)
-        pairs.extend((e['name'],e.get('value','on')) for e in boxes)
-    p=urlsplit(target);url=urlunsplit((p.scheme,p.netloc,p.path,urlencode(pairs),''))
-    return c.call('GET',url)

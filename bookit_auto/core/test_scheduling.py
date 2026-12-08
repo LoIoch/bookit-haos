@@ -2,6 +2,7 @@ import unittest,tempfile,json
 from datetime import datetime,date,timedelta,time
 from pathlib import Path
 from unittest.mock import patch,MagicMock
+from types import SimpleNamespace
 import haos,scheduling,report_web,engine,app
 
 class SchedulingTest(unittest.TestCase):
@@ -75,7 +76,8 @@ class SchedulingTest(unittest.TestCase):
             saved=json.loads(ev.path.read_text());self.assertIn('duration_ms',saved);self.assertIn('elapsed_ms',saved['events'][0]);self.assertIn('at',saved['events'][0])
     def test_cookies_saved_on_unavailable(self):
         c=self.config();events=[]
-        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient'),patch.object(haos.diag,'attach_trace'),patch.object(haos,'prepare_login',return_value=(MagicMock(),None)),patch.object(haos,'is_signed_in',return_value=True),patch.object(haos,'parse_courses',return_value=[{}]),patch.object(haos.diag,'BookitDryRun'),patch.object(haos,'choose_interval',return_value=None),patch.object(haos.Cache,'save',return_value=2) as save,patch.object(haos.reservation,'submit_once') as submit:
+        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient'),patch.object(haos.diag,'attach_trace'),patch.object(haos,'prepare_login',return_value=(MagicMock(),None)),patch.object(haos,'is_signed_in',return_value=True),patch.object(haos,'parse_courses',return_value=[{}]),patch.object(haos.diag,'BookitDryRun') as transport,patch.object(haos,'choose_interval',return_value=None),patch.object(haos.Cache,'save',return_value=2) as save,patch.object(haos.reservation,'submit_once') as submit:
+            transport.return_value.call.return_value=SimpleNamespace(url='https://bookit.lib.uliege.be/seat/159820',text='<script>var a={seatId:159820,eid:10407,gid:2839,lid:878}</script>')
             haos.perform(c,Path(d),events,self.now(),False)
             save.assert_called_once();submit.assert_not_called();self.assertTrue(any(x.get('stage')=='authentication' for x in events))
 if __name__=='__main__':unittest.main()

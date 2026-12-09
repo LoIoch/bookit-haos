@@ -3,8 +3,7 @@ from urllib.parse import urlsplit, urljoin
 from bs4 import BeautifulSoup
 import app
 from telemetry import filter_event, trace_response
-from myunicast.auth import fields
-from myunicast.http import Client, BASE, HTML_ACCEPT, UnicastError, checked_url
+from university_auth import fields, Client, BASE, HTML_ACCEPT, AuthError, checked_url
 
 PUBLIC_API = {'/spaces/availability/grid', '/spaces/availability/booking/add', '/ajax/space/times'}
 SAML_PAIRS = {('idp.uliege.be','idp-fed.uliege.be'), ('idp.uliege.be','eu.libauth.com'), ('idp-fed.uliege.be','eu.libauth.com'), ('idp-fed.uliege.be','bookit.lib.uliege.be')}
@@ -76,14 +75,14 @@ class MemoryClient(Client):
     def get(self, url, **kwargs):
         response=super().get(url,**kwargs)
         # An existing IdP session can return a SAML form instead of LDAP.
-        if url == BASE+'/mes_cours' and urlsplit(response.url).hostname=='idp.uliege.be':
+        if url == BASE+'/accueil/' and urlsplit(response.url).hostname=='idp.uliege.be':
             form=BeautifulSoup(response.text,'html.parser').select_one('form:has(input[name="SAMLResponse"])')
             if form is not None:
                 target=checked_url(urljoin(response.url,form.get('action') or response.url))
                 pairs=fields(form)
-                if (urlsplit(target).hostname!='my.unicast.uliege.be' or form.get('method','get').lower()!='post'
+                if (urlsplit(target).hostname!='my.uliege.be' or form.get('method','get').lower()!='post'
                     or not any(k=='SAMLResponse' and v for k,v in pairs)
                     or any(k.lower() in ('username','password') for k,v in pairs)):
-                    raise UnicastError('Relais SAML inattendu.')
+                    raise AuthError('Relais SAML inattendu.')
                 return self.request('POST',target,data=pairs)
         return response

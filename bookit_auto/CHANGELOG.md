@@ -1,3 +1,26 @@
+# 0.7.2 — localisation HA et test HTTP
+
+- Accès en lecture au tracker GPS explicitement configuré via le proxy HA. Contrôle de fraîcheur, précision et périmètre CHU, sans journalisation des coordonnées.
+- Test de bout en bout HTTP sur serveur loopback avec données fictives ; pas de mutation Bookit.
+- Check-in automatique optionnel désactivé par défaut, seulement pour une réservation CHU confirmée avec présence GPS réelle, code associé et fenêtre correcte. Verrou persistant avant la soumission et résultat sans données sensibles.
+- Parcours de production et build HAOS à valider en situation réelle.
+
+# 0.7.1 — validation locale du check-in
+
+- Fenêtre de check-in de −10 à +30 minutes selon les indications utilisateur, affichée pour chaque réservation.
+- Reconnaissance du succès `isCheckIn: true` avec formulaire de check-out et heure.
+- Simulation hors ligne avec une réponse synthétique ; aucun envoi à Bookit, aucun changement de réservation. Le check-in réel reste effectué sur le portail officiel à l’arrivée.
+- Aucun stockage du checksum de check-out, de coordonnées GPS ou de réponse HTML brute.
+
+# 0.7.0
+
+- Remplacement de MyUniCast par un module HTTP de connexion directe à myULiège ; suppression de la lecture des cours. Parcours vu dans Edge, adaptation à valider sur HAOS.
+- Télémétrie légère : pas d'analyse HTML dans le hook HTTP, écritures groupées toutes les deux secondes et aux points critiques ; mesure des écritures précédentes.
+- `scheduled_jobs` : dates et heures personnalisées, liste ordonnée de liens de places de secours, une seule transaction après disponibilité vérifiée. Le planning récurrent est conservé.
+- Historique durable des réservations confirmées ou incertaines à partir des verrous existants ; affichage de la place effectivement choisie. Codes de check-in saisis manuellement et associés à la date confirmée, stockés localement, jamais exportés avec les rapports. Accès au portail officiel à l'arrivée, pas de localisation simulée ni d'essais d'autres codes.
+- Notes de recherche SSO et pistes futures e-mail. Aucun changement de slug, aucun effacement des verrous ou rapports.
+- 67 tests hors ligne (49 régressions + 18 nouveaux). Build HAOS et parcours réel non encore testés.
+
 # 0.6.2
 
 - Configuration de place simplifiée : lien Bookit uniquement, extraction automatique des paramètres internes.

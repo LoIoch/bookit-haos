@@ -1,6 +1,6 @@
 # Bookit Auto ULiège
 
-Application personnelle non officielle pour Home Assistant OS. Réserve une place individuelle Bookit via HTTPS, sans navigateur et sans check-in automatique. À utiliser uniquement si le règlement de la bibliothèque le permet, pour les créneaux réellement nécessaires.
+Application personnelle non officielle pour Home Assistant OS. Réserve une place individuelle Bookit via HTTPS, sans navigateur pour la réservation. Historique local et aide au check-in officiel sur place. À utiliser uniquement si le règlement de la bibliothèque le permet, pour les créneaux réellement nécessaires.
 
 ## Installation
 
@@ -9,13 +9,13 @@ Application personnelle non officielle pour Home Assistant OS. Réserve une plac
 3. Dans Configuration, saisir ses identifiants ULiège et le lien Bookit de la place. Choisir les jours et les horaires.
 4. Effectuer un diagnostic depuis l'interface web, puis activer le mode `schedule` et le démarrage automatique si souhaité.
 
-[Guide de configuration et utilisation](bookit_auto/DOCS.md) · [Historique des versions](bookit_auto/CHANGELOG.md)
+[Guide de configuration et utilisation](bookit_auto/DOCS.md) · [Historique des versions](bookit_auto/CHANGELOG.md) · [Notes de recherche SSO](SSO_RESEARCH.md)
 
 **Mise à jour :** utiliser la fonction de mise à jour HAOS, sans désinstaller. Les réglages, rapports, caches et verrous existants sont conservés. Depuis 0.6.2, les anciens paramètres techniques de zone sont ignorés et retirés de la configuration.
 
 ## Développement
 
-Le moteur HTTP et les tests manuels de la version 0.6.1 ont fonctionné sur HAOS pour des places de deux bibliothèques. La version 0.6.2 retire les anciens outils Windows et simplifie la configuration ; elle est testée hors ligne avant publication. Le déclenchement automatique de cette version reste à vérifier en conditions réelles.
+Le moteur HTTP et les tests manuels de la version 0.6.1 ont fonctionné sur HAOS pour des places de deux bibliothèques. La version 0.6.2 retire les anciens outils Windows et simplifie la configuration ; elle est testée hors ligne avant publication. La version 0.7.0 ajoute la connexion directe myULiège, des diagnostics allégés, des programmations ponctuelles et un historique de réservations. La connexion Python myULiège et le build 0.7.0 doivent être validés en conditions réelles ; la piste de pré-authentification LibAuth est documentée, mais non intégrée.
 
 ```sh
 cd bookit_auto
@@ -25,3 +25,5 @@ python -m unittest discover -v
 ```
 
 Ne jamais publier les identifiants, cookies, fichiers HAR, rapports bruts ou sauvegardes HAOS. Le mode par défaut est `idle`.
+
+La version 0.7.2 ajoute la lecture d’un `device_tracker` Home Assistant, un diagnostic de position et un test HTTP sur un serveur local simulé. Le check-in automatique réel, désactivé par défaut, exige une position GPS récente dans la zone CHU et une réservation confirmée de cette implantation. Voir [notes check-in](CHECKIN_RESEARCH.md). Le nouveau parcours réel reste à valider sur HAOS.

@@ -5,6 +5,7 @@ from urllib.parse import urlsplit, parse_qs
 from html import escape
 from datetime import datetime
 import json, re, threading, secrets, hmac
+import booking_history, checkin
 
 NAME=re.compile(r'[0-9]{8}T[0-9]{6}-[a-f0-9]{8}\.json')
 DAYS=('Lun','Mar','Mer','Jeu','Ven','Sam','Dim')
@@ -53,10 +54,13 @@ def summarize(report):
         if type(finish) in (int,float):after_open=max(0,finish-opened['elapsed_ms']+max(0,opened.get('delay_ms',0)))
     manual=next((e for e in events if e.get('test')=='manual_test'),None)
     execution=('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
-    return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':started.get('seat_id'),'start':started.get('start'),'end':started.get('end'),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'phases':phases,'free':free,'total':len(slots),'slots':slots}
+    chosen=next((e for e in reversed(events) if e.get('test')=='selected_slot'),{})
+    return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':started.get('start'),'end':started.get('end'),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots}
 
 def line(key,val):return f'<div class="line"><span>{safe(key)}</span><strong>{safe(val)}</strong></div>'
 def tag(label,kind=''):return f'<span class="tag {kind}">{safe(label)}</span>'
+LOCATION_LABELS={'location_ready':'Position GPS récente dans la zone CHU','location_not_configured':'Appareil non configuré','location_not_checked':'Position non vérifiée','location_unavailable':'Appareil indisponible','location_api_unavailable':'API Home Assistant indisponible','location_not_gps':'Source non GPS','location_stale':'Position trop ancienne','location_inaccurate':'Position trop imprécise','location_outside':'Hors zone CHU','location_invalid':'Position invalide'}
+
 def dashboard(root,status,csrf=None,notice=None):
     reports=[]
     for p in sorted((root/'reports').glob('*.json'),reverse=True):
@@ -81,14 +85,14 @@ def dashboard(root,status,csrf=None,notice=None):
     if csrf and status.get('manual_enabled'):
         day=str(status.get('now',''))[:10]
         seat='https://bookit.lib.uliege.be/seat/'+str(status.get('seat_id',''))
-        parts.append('<section class="card"><h2>Test manuel immédiat</h2><p class="sub">Indépendant du planning. Vérifie que le créneau est libre et autorisé. Une réservation réelle est à annuler via Bookit ou son e-mail après le test. Le verrou de date est partagé avec le planning ; choisir une autre date que celle réservée automatiquement.</p>')
+        parts.append('<section class="card"><h2>Test manuel immédiat</h2><p class="sub">Indépendant du planning. Vérifie que le créneau est libre et autorisé. N’effectue une réservation réelle que pour un créneau dont tu as besoin. Le verrou de date est partagé avec le planning ; choisir une autre date que celle réservée automatiquement.</p>')
         if status.get('busy'):parts.append('<p>'+tag('Une opération est en cours','warn')+'</p>')
         else:
             parts.append('<form method="post" action="manual"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><label>Lien de la place<input name="seat" required value="'+safe(seat)+'"></label><div class="grid"><label>Date<input type="date" name="date" required value="'+safe(day)+'" min="'+safe(day)+'"></label><label>Début<input type="time" name="start" required></label><label>Fin<input type="time" name="end" required></label></div><p><label>Pour une réservation réelle, saisir RESERVER<input name="confirm" autocomplete="off" placeholder="RESERVER"></label></p><button class="btn" name="action" value="diagnostic">Diagnostic sans confirmation</button><button class="btn primary" name="action" value="real">Réserver réellement</button></form>')
         parts.append('</section>')
     parts.append('<section class="card"><h2>Dernière exécution</h2>')
     if latest:
-        v=latest;parts.append(tag(v['label'],v['kind'])+line('Type',v['execution'])+line('Date du rapport',date_label(v['time']))+line('Date réservée',date_label(v['target']))+line('Place',v['seat'])+line('Créneau',f"{v['start'] or '—'} – {v['end'] or '—'}")+line('Durée totale',duration(v['duration']))+line('Ouverture → confirmation / fin',duration(v['after_open']))+line('Réponses HTTP',v['http'])+line('Créneaux libres / vus',f"{v['free']} / {v['total']}")+'<p><a class="btn primary" href="last-report.json">Télécharger le dernier JSON</a></p>')
+        v=latest;parts.append(tag(v['label'],v['kind'])+line('Type',v['execution'])+line('Date du rapport',date_label(v['time']))+line('Date réservée',date_label(v['target']))+line('Place',v['seat'])+line('Créneau',f"{v['start'] or '—'} – {v['end'] or '—'}")+line('Durée totale',duration(v['duration']))+line('Ouverture → confirmation / fin',duration(v['after_open']))+line('Réponses HTTP',v['http'])+line('HTTP cumulé (en-têtes)',duration(v['http_ms']))+line('Journalisation avant dernier point de sauvegarde',duration(v['checkpoint_ms']))+line('Créneaux libres / vus',f"{v['free']} / {v['total']}")+'<p><a class="btn primary" href="last-report.json">Télécharger le dernier JSON</a></p>')
         if v['phases']:
             parts.append('<h2>Chronométrage des étapes</h2>'+''.join(line(name,duration(ms)) for name,ms in v['phases']))
         if v['slots']:
@@ -100,18 +104,47 @@ def dashboard(root,status,csrf=None,notice=None):
     else:parts.append('<p>Aucun diagnostic pour le moment.</p>')
     parts.append('</section><section class="card"><h2>Prochaines dates sélectionnées</h2>')
     if plans:
-        parts.append('<div class="scroll"><table><thead><tr><th>Jour réservé</th><th>Créneau</th><th>Ouverture</th></tr></thead><tbody>')
-        for p in plans:parts.append('<tr><td>'+safe(date_label(p['target']))+'</td><td>'+safe(p['start']+' – '+p['end'])+'</td><td>'+safe(date_label(p['opening']))+'</td></tr>')
+        parts.append('<div class="scroll"><table><thead><tr><th>Jour réservé</th><th>Créneau</th><th>Déclenchement</th><th>Places (ordre)</th><th>Type</th></tr></thead><tbody>')
+        for p in plans:parts.append('<tr><td>'+safe(date_label(p['target']))+'</td><td>'+safe(p['start']+' – '+p['end'])+'</td><td>'+safe(date_label(p['opening']))+'</td><td>'+safe(' → '.join(map(str,p.get('seats',[]))))+'</td><td>'+safe(p.get('kind',''))+'</td></tr>')
         parts.append('</tbody></table></div>')
     else:parts.append('<p>Aucune date à venir en mode actuel.</p>')
+    parts.append('</section><section class="card"><h2>Programmations ponctuelles</h2><p class="sub">Modifier scheduled_jobs dans la configuration HAOS, puis redémarrer. Les heures sont belges. Les dates déjà soumises sont protégées par le verrou commun.</p>')
+    for j in status.get('jobs',[]):
+        parts.append(line(date_label(j['at'])+' → '+date_label(j['date'])+' · '+j['start']+' – '+j['end']+' · '+ ' → '.join(map(str,j['seats'])),j['state']))
+    if not status.get('jobs'):parts.append('<p>Aucune programmation ponctuelle.</p>')
+    parts.append('</section><section class="card"><h2>Réservations enregistrées</h2><p class="sub">Historique local indépendant de la rétention des rapports. Une réservation confirmée dans le passé peut avoir été annulée sur Bookit. Code de check-in associé uniquement à cette date, à remplir depuis ton e-mail. Check-in officiel à ton arrivée : 30 minutes après le début au plus tard.</p>')
+    parts.append('<h3>Localisation Home Assistant</h3>'+line('Appareil',status.get('location_entity') or 'Non configuré')+line('Check-in automatique','Activé en mode schedule' if status.get('auto_checkin') else 'Désactivé')+line('Position',LOCATION_LABELS.get(status.get('location_status'),'Non vérifiée')))
+    if csrf:
+        for action,label in [('location-test','Vérifier la localisation HA'),('checkin-http-test','Tester le POST HTTP local')]:
+            parts.append('<form method="post" action="'+action+'"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><button class="btn">'+label+'</button></form>')
+        parts.append('<form method="post" action="checkin-live"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><label>Test réel sur place — saisir CHECKIN<input name="confirm" autocomplete="off" required></label><button class="btn">Faire le check-in réel (GPS HA requis)</button></form>')
+        parts.append('<p class="sub">Le test HTTP utilise un serveur local, un code fictif et les coordonnées de référence du CHU. Il ne valide aucune présence auprès de Bookit.</p>')
+    history=booking_history.read(root)
+    try: current=datetime.fromisoformat(status.get("now", ""))
+    except (TypeError, ValueError): current=datetime.now(checkin.TZ)
+    checkin_labels={"early":"Pas encore ouvert","expired":"Fenêtre passée","missing_code":"Code manquant","awaiting_presence":"Fenêtre ouverte — présence à vérifier","invalid":"Créneau invalide","unconfirmed":"Réservation non confirmée"}
+    if not history:parts.append('<p>Aucune réservation enregistrée.</p>')
+    for r in history:
+        parts.append('<div class="line"><div><strong>'+safe(date_label(r['date']))+'</strong><br>'+safe(str(r['start'])+' – '+str(r['end']))+' · Place '+safe(r['seat_id'])+'</div>'+tag('Confirmée à la soumission' if r['state']=='confirmed' else 'À vérifier','ok' if r['state']=='confirmed' else 'warn')+'</div>')
+        if r['state']=='confirmed':
+            state=checkin.eligibility(r,current)
+            result=checkin.stored_state(root,r)
+            parts.append(line('Check-in',{'confirmed':'Confirmé','not_confirmed':'Refusé — vérifier Bookit','unknown':'Tentative incertaine — vérifier Bookit'}.get(result,checkin_labels[state])))
+            if not checkin.known_chu(r):parts.append('<p class="sub">Implantation non vérifiée pour le check-in automatique ; utiliser le portail officiel.</p>')
+            try:
+                a,b=checkin.window(r);parts.append(line('Fenêtre de check-in',a.strftime('%d/%m %H:%M')+' – '+b.strftime('%d/%m %H:%M')))
+            except (ValueError,KeyError,TypeError):pass
+        if csrf and r['state']=='confirmed':
+            parts.append('<form method="post" action="checkin-code"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><input type="hidden" name="date" value="'+safe(r['date'])+'"><label>Code de check-in<input name="code" maxlength="32" autocomplete="off" value="'+safe(r['checkin_code'])+'"></label><button class="btn">Enregistrer</button> <a class="btn" href="https://bookit.lib.uliege.be/r/checkin" target="_blank" rel="noopener noreferrer">Check-in sur place</a></form>')
+            parts.append('<form method="post" action="checkin-sim"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><input type="hidden" name="date" value="'+safe(r['date'])+'"><button class="btn">Simuler au début du créneau (hors ligne)</button></form><p class="sub">La simulation ne contacte pas Bookit et ne confirme pas ta présence.</p>')
     parts.append('</section><section class="card"><h2>Historique des rapports</h2><div class="scroll"><table><thead><tr><th>Exécution</th><th>Type</th><th>Résultat</th><th>Durée</th><th>Rapport</th></tr></thead><tbody>')
     for name,v in reports:parts.append('<tr><td>'+safe(date_label(v['time']))+'</td><td>'+safe(v['execution'])+'</td><td>'+tag(v['label'],v['kind'])+'</td><td>'+safe(duration(v['duration']))+'</td><td><a href="reports/'+safe(name)+'">JSON</a></td></tr>')
     parts.append('</tbody></table></div></section><p class="foot">Rapports locaux sans mot de passe, cookies ni jetons. Aucun envoi automatique. Aucune confirmation répétée automatiquement ; en cas de résultat incertain, vérifier Bookit.</p></main></html>')
     return ''.join(parts).encode('utf-8')
 
-def handler(root,status_provider=lambda:{},manual_submit=None):
+def handler(root,status_provider=lambda:{},manual_submit=None,location_test=None,live_checkin=None):
     root=Path(root);csrf=secrets.token_urlsafe(32)
-    messages={'started':'Test lancé. Actualise le tableau de bord pour voir le rapport.','busy':'Une opération est déjà en cours.','schedule_near':'Une réservation planifiée approche : test manuel désactivé.','duplicate_guard':'Une confirmation a déjà été tentée pour cette date. Vérifie Bookit.','credentials_required':'Configure les identifiants dans HAOS.','invalid_request':'Vérifie la date, les heures, le lien et la confirmation RESERVER.','local_error':'Le test n’a pas pu démarrer.'}
+    messages={**LOCATION_LABELS,'checkin_http_ok':'POST HTTP local réussi — réponse de succès reconnue, aucune réservation modifiée.','checkin_http_failed':'Échec du test HTTP local.','checkin_live_confirmed':'Check-in réel confirmé par Bookit.','checkin_live_not_confirmed':'Check-in non confirmé — vérifier Bookit.','checkin_live_unknown':'Résultat réel incertain — vérifier Bookit, ne pas relancer.','checkin_live_no_due_checkin':'Aucune réservation CHU confirmée avec code et fenêtre ouverte, ou tentative déjà enregistrée.','checkin_live_already_attempted':'Tentative déjà enregistrée.','checkin_sim_ok':'Simulation réussie : réponse de succès fictive reconnue. Aucun check-in réel envoyé.','checkin_sim_missing_code':'Simulation : enregistrer le code de cette réservation.','checkin_sim_invalid':'Simulation : créneau ou réponse non reconnu.','code_saved':'Code enregistré localement.','started':'Test lancé. Actualise le tableau de bord pour voir le rapport.','busy':'Une opération est déjà en cours.','schedule_near':'Une réservation planifiée approche : test manuel désactivé.','duplicate_guard':'Une confirmation a déjà été tentée pour cette date. Vérifie Bookit.','credentials_required':'Configure les identifiants dans HAOS.','invalid_request':'Vérifie la date, les heures, le lien et la confirmation RESERVER.','local_error':'Le test n’a pas pu démarrer.'}
     class Reports(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
         def reply(self,status,data,ctype,filename=None):
@@ -123,7 +156,8 @@ def handler(root,status_provider=lambda:{},manual_submit=None):
             if filename:self.send_header('Content-Disposition',f'attachment; filename="{filename}"')
             self.end_headers();self.wfile.write(data)
         def do_POST(self):
-            if self.client_address[0]!='172.30.32.2' or urlsplit(self.path).path!='/manual' or manual_submit is None:
+            path=urlsplit(self.path).path
+            if self.client_address[0]!='172.30.32.2' or path not in ('/manual','/checkin-code','/checkin-sim','/checkin-http-test','/location-test','/checkin-live') or manual_submit is None:
                 self.reply(403,b'Forbidden','text/plain');return
             try:
                 if self.headers.get('Content-Type','').split(';')[0]!='application/x-www-form-urlencoded':raise ValueError()
@@ -133,7 +167,13 @@ def handler(root,status_provider=lambda:{},manual_submit=None):
                 form=parse_qs(self.rfile.read(n).decode('utf-8'),keep_blank_values=True,max_num_fields=8)
                 if len(form.get('csrf',[]))!=1 or not hmac.compare_digest(form['csrf'][0].encode('utf-8'),csrf.encode('ascii')):
                     self.reply(403,b'Forbidden','text/plain');return
-                result=manual_submit(form)
+                if path in ('/checkin-http-test','/location-test'):
+                    if set(form)!={'csrf'}:raise ValueError('invalid_form')
+                    result=checkin.test_http() if path=='/checkin-http-test' else location_test() if location_test else 'location_not_configured'
+                elif path=='/checkin-live':
+                    if set(form)!={'csrf','confirm'} or form['confirm']!=['CHECKIN']:raise ValueError('invalid_form')
+                    result=live_checkin() if live_checkin else 'location_not_configured'
+                else:result=booking_history.set_code(root,form) if path=='/checkin-code' else checkin.simulate(root,form) if path=='/checkin-sim' else manual_submit(form)
             except (ValueError,UnicodeError,OSError):
                 self.reply(400,b'Invalid request','text/plain');return
 
@@ -157,7 +197,7 @@ def handler(root,status_provider=lambda:{},manual_submit=None):
             self.reply(200,data,'application/json; charset=utf-8',p.name)
     return Reports
 
-def start(root,status_provider=lambda:{},manual_submit=None):
-    server=ThreadingHTTPServer(('0.0.0.0',8099),handler(root,status_provider,manual_submit))
+def start(root,status_provider=lambda:{},manual_submit=None,location_test=None,live_checkin=None):
+    server=ThreadingHTTPServer(('0.0.0.0',8099),handler(root,status_provider,manual_submit,location_test,live_checkin))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     return server

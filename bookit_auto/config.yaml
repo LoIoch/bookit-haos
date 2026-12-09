@@ -1,5 +1,5 @@
 name: "Bookit Auto ULiège"
-version: "0.6.2"
+version: "0.7.2"
 slug: "bookit_auto"
 description: "Réservation personnelle configurable, en HTTP. Mode inactif par défaut."
 arch:
@@ -10,6 +10,7 @@ boot: manual
 init: false
 stage: experimental
 url: "https://github.com/LoIoch/bookit-haos"
+homeassistant_api: true
 ingress: true
 ingress_port: 8099
 panel_title: "Bookit Auto"
@@ -36,6 +37,9 @@ options:
   sunday_end: "18:00"
   consent_reviewed: false
   log_retention: 100
+  scheduled_jobs: []
+  auto_checkin: false
+  location_entity: ""
 schema:
   username: str
   password: password
@@ -58,3 +62,11 @@ schema:
   sunday_end: str
   consent_reviewed: bool
   log_retention: int(10,365)
+  auto_checkin: bool
+  location_entity: str
+  scheduled_jobs:
+    - at: str
+      date: str
+      start: str
+      end: str
+      seats: str

@@ -1,7 +1,6 @@
 """Allowlisted HTTP metadata only; no response body or credential values."""
 from urllib.parse import urlsplit, urljoin, parse_qs
 from bs4 import BeautifulSoup
-from myunicast.auth import is_signed_in
 import app
 
 HOSTS=set(app.HOSTS)
@@ -45,54 +44,14 @@ def filter_event(d):
         if type(seat) is int and 1<=seat<=999999999:o['seat']=seat
     return o
 
-def shape(r):
-    p = urlsplit(r.url)
-    ct = r.headers.get('Content-Type', '').lower()
-    body = r.content[:65536]
-    result = {'status':r.status_code, 'host':p.hostname if p.hostname in ('my.unicast.uliege.be','idp.uliege.be') else 'other',
-              'kind':'html' if 'html' in ct else 'json' if 'json' in ct else 'text' if 'text/plain' in ct else 'other',
-              'length':len(r.content), 'redirect':bool(r.headers.get('Location')), 'challenge_present':bool(r.headers.get('WWW-Authenticate')),
-              'cookie_header_present':bool(r.headers.get('Set-Cookie'))}
-    # Never include arbitrary server headers, values, URL queries, text, or tokens.
-    low = body.lower()
-    result['body_hints'] = {key: any(x in low for x in needles) for key,needles in {
-        'unauthorized':(b'unauthorized',b'non autoris'), 'forbidden':(b'forbidden',b'access denied'),
-        'login':(b'login',b'connexion'), 'json_error':(b'"error"',b'"message"'),
-        'captcha':(b'captcha',), 'javascript_required':(b'enable javascript',b'javascript is required'),
-    }.items()}
-    if result['kind']=='html':
-        s=BeautifulSoup(body,'html.parser')
-        result['password_form']=bool(s.select_one('input[type=password]'))
-        result['ldap_choice']=any(parse_qs(urlsplit(urljoin(r.url,a['href'])).query).get('sourceChoice')==['ulg-ldap'] for a in s.select('a[href]'))
-    return result
-
 def trace_response(r):
-    row = shape(r)
-    row['test'] = 'http_step'
-    req = r.request
-    row['method'] = req.method if req.method in ('GET','POST') else 'other'
-    row['html_accept'] = 'text/html' in req.headers.get('Accept','')
-    row['cookie_sent'] = bool(req.headers.get('Cookie'))
-    row['auth_state_in_url'] = 'AuthState' in parse_qs(urlsplit(req.url).query)
-    # Only booleans. Never export request body, raw URLs, cookie names/values or response text.
-    if row['method'] == 'POST':
-        body = req.body or ''
-        if isinstance(body, bytes):
-            body = body.decode('ascii', errors='replace')
-        keys = parse_qs(body, keep_blank_values=True) if isinstance(body,str) else {}
-        row['ldap_fields_present'] = {'username','password'} <= keys.keys()
-        row['saml_response_present'] = 'SAMLResponse' in keys
-        row['form_encoded'] = 'application/x-www-form-urlencoded' in req.headers.get('Content-Type','')
-    if row['kind'] == 'html':
-        soup = BeautifulSoup(r.text,'html.parser')
-        row['saml_form'] = bool(soup.select_one('form input[name="SAMLResponse"]'))
-        row['signed_in_marker'] = is_signed_in(r)
-        # Categories only, not text, which could contain account details.
-        text = soup.get_text(' ',strip=True).casefold()
-        row['hints'] = {k:any(w in text for w in words) for k,words in {
-            'invalid_credentials': ('incorrect password','invalid credentials','wrong password','mot de passe incorrect','identifiant incorrect','identifiants incorrects','authentication failed','échec de l’authentification',"échec de l'authentification"),
-            'state_error':('invalid state','state expired','session expirée','session expired'),
-            'account_locked':('account locked','compte bloqué','too many attempts'),
-            'additional_auth':('authentification multifacteur','multi-factor authentication','code de vérification','verification code'),
-        }.items()}
-    return row
+    # Do not download or parse HTML in the response hook. The protocol parser
+    # already validates the actual forms. Timing here measures headers only.
+    req=r.request
+    url=app.safe_url(r.url)
+    ct=r.headers.get('Content-Type','').lower()
+    return {'test':'http_step','status':r.status_code,'host':url['host'],
+            'route':url['path'],'method':req.method if req.method in ('GET','POST') else 'other',
+            'kind':'html' if 'html' in ct else 'json' if 'json' in ct else 'other',
+            'redirect':bool(r.headers.get('Location')),'cookie_header_present':bool(r.headers.get('Set-Cookie')),
+            'cookie_sent':bool(req.headers.get('Cookie'))}

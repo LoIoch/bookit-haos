@@ -2,7 +2,7 @@
 import json
 from http.cookiejar import Cookie
 
-HOSTS = {'my.unicast.uliege.be', 'idp.uliege.be', 'idp-fed.uliege.be'}
+HOSTS = {'my.uliege.be', 'idp.uliege.be', 'idp-fed.uliege.be'}
 MAX_AGE = 24 * 3600
 FIELDS = ('version','name','value','port','port_specified','domain','domain_specified',
           'domain_initial_dot','path','path_specified','secure','expires','discard','comment','comment_url','rfc2109')

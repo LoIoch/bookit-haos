@@ -62,3 +62,12 @@ configuration:
   log_retention:
     name: Nombre de rapports conservés
     description: 10 à 365 ; 100 par défaut. Téléchargement via Ouvrir l'interface web, aucun envoi automatique.
+  scheduled_jobs:
+    name: Réservations ponctuelles programmées
+    description: Liste facultative. at = date et heure de déclenchement (AAAA-MM-JJ HH:MM) ; date = jour réservé ; start/end = HH:MM ; seats = liens Bookit ou IDs exacts séparés par des virgules, dans l'ordre de préférence. Activer schedule.
+  auto_checkin:
+    name: Check-in automatique à présence vérifiée
+    description: Désactivé par défaut. Mode schedule et position GPS récente du device_tracker au CHU nécessaires. Aucun essai répété.
+  location_entity:
+    name: Appareil de localisation Home Assistant
+    description: Entité device_tracker.xxx de ton appareil personnel. Laisser vide si aucun appareil ne fournit de position GPS.

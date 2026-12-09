@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 import app, haos, engine, reservation, report_web, seat_resolver, telemetry
-from myunicast.http import Client
+from university_auth import Client
 
 class CleanupTest(unittest.TestCase):
     now=datetime(2026,12,8,17,tzinfo=haos.TZ)
@@ -17,7 +17,7 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(cfg['ids'],{'seat_id':171974});self.assertEqual(cfg['days'],{1,6});self.assertEqual(cfg['retention'],123)
     def exercise_discovery(self,seat,body):
         cfg=haos.options(dict(username='u',password='p',seat_url=str(seat)));events=[]
-        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient'),patch.object(haos.diag,'attach_trace'),patch.object(haos,'prepare_login',return_value=(MagicMock(),None)),patch.object(haos,'is_signed_in',return_value=True),patch.object(haos,'parse_courses',return_value=[{}]),patch.object(haos.diag,'BookitDryRun') as transport,patch.object(haos,'choose_interval',return_value=None) as grid,patch.object(haos.Cache,'save',return_value=0),patch.object(haos.reservation,'submit_once') as submit:
+        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient'),patch.object(haos.diag,'attach_trace'),patch.object(haos,'prepare_login',return_value=(MagicMock(),None)),patch.object(haos,'is_signed_in',return_value=True),patch.object(haos.diag,'BookitDryRun') as transport,patch.object(haos,'choose_interval',return_value=None) as grid,patch.object(haos.Cache,'save',return_value=0),patch.object(haos.reservation,'submit_once') as submit:
             transport.return_value.call.return_value=SimpleNamespace(url=app.BASE+'/seat/'+str(seat),text=body)
             haos.perform(cfg,Path(d),events,self.now,False);submit.assert_not_called()
             return events,grid.call_count

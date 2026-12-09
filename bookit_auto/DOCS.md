@@ -4,7 +4,7 @@
 
 Ajouter le dépôt GitHub `https://github.com/LoIoch/bookit-haos` dans le magasin d'applications de Home Assistant, puis installer Bookit Auto ULiège. Le premier build intègre les dépendances Python. Aucun Samba, SSH, HACS ni navigateur requis.
 
-Pour passer de 0.6.1 à 0.6.2, utiliser **Mettre à jour**, sans désinstaller. Les clés de configuration utiles sont inchangées, ainsi que `/data/bookit`. Les trois anciens identifiants techniques `equipment_id`, `group_id` et `location_id` ne sont plus requis ; ils sont ignorés si une ancienne configuration les contient encore. Si le Supervisor signale des champs obsolètes, enregistrer les options sans ces champs. Les rapports et verrous ne sont pas supprimés. Le build et la migration sur HAOS doivent être vérifiés après mise à jour.
+Pour passer de 0.6.2 à 0.7.0, utiliser **Mettre à jour**, sans désinstaller. Les clés de configuration utiles sont inchangées, ainsi que `/data/bookit`. Les trois anciens identifiants techniques `equipment_id`, `group_id` et `location_id` ne sont plus requis ; ils sont ignorés si une ancienne configuration les contient encore. Si le Supervisor signale des champs obsolètes, enregistrer les options sans ces champs. Les rapports et verrous ne sont pas supprimés. Le build et la migration sur HAOS doivent être vérifiés après mise à jour.
 
 ## Configuration
 
@@ -20,7 +20,7 @@ Pour passer de 0.6.1 à 0.6.2, utiliser **Mettre à jour**, sans désinstaller. 
 | Consentement | Activer uniquement après avoir lu et accepté le consentement officiel Bookit/LibAuth. |
 | Rétention | 100 rapports par défaut (10 à 365). |
 
-Exemple : mardi à 21 h, J+4 correspond au samedi. Si samedi n'est pas coché, aucune tentative. Les plages doivent correspondre aux heures d'ouverture et aux créneaux disponibles. Il n'y a pas de réservation de remplacement si la plage exacte est indisponible. Après changement des options, redémarrer l'application. Activer le démarrage automatique pour une planification permanente.
+Exemple : mardi à 21 h, J+4 correspond au samedi. Si samedi n'est pas coché, aucune tentative. Les plages doivent correspondre aux heures d'ouverture et aux créneaux disponibles. La plage exacte n'est jamais raccourcie ; les programmations ponctuelles peuvent choisir une autre place parmi les liens explicitement configurés. Après changement des options, redémarrer l'application. Activer le démarrage automatique pour une planification permanente.
 
 La détection extrait les identifiants de place, équipement, groupe et localisation depuis la page publique Bookit. Une autre zone de Santé-CHU et une autre bibliothèque ont été testées avec succès sur HAOS (0.6.1). Une correspondance ambiguë ou non reconnue arrête le moteur, sans recherche brute ni réservation d'une autre place. Seule ROUGE-059 (159820), dont les valeurs sont connues, dispose d'un secours limité si la page officielle correspond mais ne fournit pas de correspondance unique exploitable (zéro candidat, jamais plusieurs). La grille, le panier et l'URL de retour restent vérifiés avant confirmation.
 
@@ -31,22 +31,66 @@ Cliquer sur **Ouvrir l'interface web**. Le tableau de bord affiche les réglages
 Dans **Test manuel immédiat**, renseigner une place, une date (aujourd'hui à J+4) et une plage future. Deux possibilités :
 
 - **Diagnostic sans confirmation** : teste la grille, le panier et l'authentification ; le panier peut bloquer temporairement un créneau, mais aucun checkout définitif n'est envoyé.
-- **Réserver réellement** : saisir `RESERVER` et cliquer explicitement. Cette réservation est réelle. Pour un essai, choisir un créneau autorisé et nécessaire ; annuler via Bookit ou son e-mail si le créneau ne sera pas utilisé.
+- **Réserver réellement** : saisir `RESERVER` et cliquer explicitement. Cette réservation est réelle. Choisir uniquement un créneau autorisé et réellement nécessaire.
 
 Les tests manuels ne modifient ni la place habituelle ni le planning. Une seule opération à la fois, aucun test manuel dans les dix minutes précédant une ouverture planifiée. Le verrou de confirmation est commun à tous les modes et à toutes les places pour une date donnée, même après annulation externe ; choisir une date distincte d'une prochaine réservation planifiée. Le programme ne peut pas vérifier les réservations faites hors de cette application.
 
 ## Planification et sécurité
 
-- Préparation 30 secondes avant l'heure choisie ; aucune consultation de la grille cible avant cette heure. Démarrage possible jusqu'à 60 secondes après, sans rattrapage ultérieur. Une tentative planifiée au maximum par jour.
+- Préparation 30 secondes avant l'heure choisie ; aucune consultation de la grille cible avant cette heure. Démarrage possible jusqu'à 60 secondes après, sans rattrapage ultérieur. Une tentative récurrente par jour, plus les programmations ponctuelles explicites, sérialisées.
 - Jusqu'à deux nouvelles consultations de grille, après 3 puis 5 secondes, uniquement si les créneaux manquent ou sont inconnus dans les 20 premières secondes. Aucune répétition en cas d'occupation explicite, d'erreur HTTP ou de refus du serveur. Aucun panier ni checkout rejoué.
 - Une soumission de mot de passe par exécution. Si le service demande un second LDAP, un MFA ou un consentement nouveau/inattendu, arrêt. En mode planifié, cache de plus d'une heure non réutilisé. Cookies sauvegardés dès la connexion validée, même si le créneau est indisponible.
-- Une seule confirmation possible par date grâce au verrou persistant ; si la réponse est perdue ou inconnue, vérifier le compte Bookit, ne pas relancer ou effacer le verrou avant vérification. Pas de check-in automatique.
+- Une seule confirmation possible par date grâce au verrou persistant ; si la réponse est perdue ou inconnue, vérifier le compte Bookit, ne pas relancer ou effacer le verrou avant vérification. Check-in uniquement à l’arrivée sur place via le portail officiel.
 - Les règles de réservation, disponibilités et limitations Bookit sont toujours respectées ; aucun contournement.
 
 Le mot de passe est masqué dans l'interface HAOS, mais accessible au programme dans `/data/options.json`. Protéger cette configuration et ses sauvegardes. Les cookies SSO autorisés sont chiffrés avec Fernet et une clé dérivée du mot de passe ; un administrateur ayant accès à la configuration et au cache pourrait les déchiffrer. Aucun cookie de panier Bookit n'est conservé.
 
-Les rapports sont écrits progressivement dans `/data/bookit/reports/`, avec le dernier rapport dans `/data/bookit/last-report.json`. `complete: false` signifie exécution interrompue ou en cours. Les champs `elapsed_ms`, `duration_ms` et `http_elapsed_ms` distinguent temps global, étapes et réponse HTTP (jusqu'aux en-têtes). Le tableau de bord est accessible uniquement via Ingress ; les actions POST manuelles exigent un jeton de sécurité. Aucun envoi automatique de rapport. Vérifier tout rapport avant partage.
+Les rapports sont mis en mémoire et enregistrés par points de sauvegarde (au plus toutes les deux secondes, hors début/confirmation/fin) dans `/data/bookit/reports/`, avec le dernier rapport dans `/data/bookit/last-report.json`. `complete: false` signifie exécution interrompue ou en cours. Les champs `elapsed_ms`, `duration_ms` et `http_elapsed_ms` distinguent temps global, étapes et réponse HTTP (jusqu'aux en-têtes). Le tableau de bord est accessible uniquement via Ingress ; les actions POST manuelles exigent un jeton de sécurité. Aucun envoi automatique de rapport. Vérifier tout rapport avant partage.
 
 ## Développement et validation
 
-`python -m unittest discover -v` depuis `bookit_auto/core` après installation des dépendances. Les tests ne contactent pas les serveurs et ne réservent aucune place. Le moteur HTTPS et la détection interbibliothèques ont été validés par les essais réels de 0.6.1 ; le nettoyage 0.6.2 est testé localement, pas encore sur un nouveau build HAOS. Le code historique Windows reste disponible dans l'historique Git, mais n'est plus inclus dans l'application.
+`python -m unittest discover -v` depuis `bookit_auto/core` après installation des dépendances. Les tests ne contactent pas les serveurs et ne réservent aucune place. Le moteur HTTPS et la détection interbibliothèques ont été validés par les essais réels de 0.6.1 ; le nettoyage 0.6.2 est testé localement, pas encore sur un nouveau build HAOS. La 0.7.0 passe 67 tests hors ligne ; vérifier la connexion myULiège en diagnostic avant d’activer le planning. Le code historique Windows reste disponible dans l'historique Git, mais n'est plus inclus dans l'application.
+
+## Programmations ponctuelles
+
+Dans les options de l'application, modifier `scheduled_jobs` (la liste est vide par défaut). Le mode `schedule` est nécessaire. Les jours récurrents peuvent tous rester décochés si la liste comporte des tâches. Modifier les options et redémarrer l'application. Exemple illustratif :
+
+```yaml
+scheduled_jobs:
+  - at: "2026-12-10 07:30"
+    date: "2026-12-10"
+    start: "09:00"
+    end: "18:00"
+    seats: "https://bookit.lib.uliege.be/seat/159820, https://bookit.lib.uliege.be/seat/171974"
+```
+
+Les deux IDs de cet exemple sont des places déjà testées, mais ne correspondent pas nécessairement à deux places voisines ; remplacer par les liens officiels de tes places préférées. Un numéro affiché sur la chaise (p. ex. ROUGE-060) n'est pas l'identifiant d'URL. Ne pas déduire un ID par incrément.
+
+- `at` : date et heure de déclenchement en heure belge. `date` : date réellement réservée, de J à J+4 du déclenchement ; J+4 à partir de 21 h. `start/end` : plage intégrale souhaitée, début après le déclenchement. 50 programmations au maximum, 8 places par tâche.
+- La liste est parcourue dans l'ordre. Seule la grille de disponibilités est consultée pour une place indisponible ; une fois une place libre choisie, un seul panier et une seule confirmation. Si la place ou le protocole est ambigu, si Bookit refuse la demande, signale une limite ou si la confirmation est incertaine, arrêt sans autre tentative. Aucun contournement des règles.
+- Une programmation ponctuelle a un verrou de tentative distinct. Le verrou de confirmation par date reste commun à tous les modes et à toutes les places. Pas de rattrapage après 60 secondes. Les tâches ponctuelles sont prioritaires si une tâche récurrente tombe dans la même fenêtre. Les rapports et les états des tâches sont visibles dans l'interface. Les anciennes tâches peuvent être retirées de la configuration ; cela ne supprime pas les réservations enregistrées.
+
+## Historique et check-in
+
+L'historique lit les fichiers de confirmation déjà présents dans `/data/bookit/bookings`. Il n'est pas effacé lorsque les rapports sont purgés. Une confirmation réussie ne prouve pas qu'une réservation est encore active : le programme ne synchronise ni annulations externes, ni réservations réalisées ailleurs. Les résultats incertains restent protégés.
+
+Dans l'interface privée, saisir le code reçu par e-mail pour la réservation confirmée correspondante. Le champ accepte 1 à 32 lettres, chiffres et tirets ; vide pour supprimer. Les codes sont conservés dans `/data/bookit/checkin_codes` (fichiers 0600, non chiffrés ; protéger les sauvegardes HAOS), jamais inclus dans les rapports JSON. Le bouton ouvre le [check-in officiel](https://bookit.lib.uliege.be/r/checkin) sur l'appareil présent à la bibliothèque. Le règlement ULiège exige de confirmer sa présence à l'arrivée, dans les 30 minutes suivant le début de la réservation ; la place est sinon libérée. Aucun essai de codes d’autres réservations. Le check-out reste manuel. Voir ci-dessous pour le check-in automatique facultatif.
+
+Une intégration mail future devra associer un message Bookit authentique à la réservation exacte (date, créneau, place), ne transférer que les informations nécessaires et conserver les secrets localement. Elle n'est pas encore implémentée.
+
+## Recherche SSO et chronométrage
+
+Voir [les notes de recherche](../SSO_RESEARCH.md). La connexion directe myULiège précède la réservation ; le relais LibAuth reste actuellement après le panier. La piste rendez-vous n'est pas intégrée. Le cumul HTTP mesure les en-têtes, pas toute la lecture réseau. `checkpoint_ms` et `checkpoint_count` comptabilisent les sauvegardes précédant celle qui écrit ces champs ; la toute dernière écriture n'y figure pas. La télémétrie n'analyse plus les corps de réponse ; en cas de problème réel, utiliser une capture filtrée à part.
+
+### Diagnostic du check-in (0.7.1)
+
+La fenêtre affichée est de 10 minutes avant à 30 minutes après le début du créneau (indication utilisateur). Le bouton de simulation évalue le créneau au début prévu, utilise le code associé à la réservation uniquement comme condition de présence de la donnée, et analyse une réponse fictive. Aucune requête HTTP réelle et aucune modification du statut de réservation. La confirmation réelle reste effectuée par le portail Bookit sur l’appareil présent. La future intégration Home Assistant devra utiliser une présence réelle, récente et vérifiable. Aucun check-out automatique.
+
+### Localisation Home Assistant et test HTTP (0.7.2)
+
+- Dans Configuration HAOS, `location_entity` : identifiant exact `device_tracker.xxx` de ton appareil personnel. La permission `homeassistant_api` permet la lecture de cette entité via le proxy Supervisor ; le jeton interne ne quitte jamais ce proxy.
+- Dans l’interface privée, **Vérifier la localisation HA** indique si la position est exploitable, sans afficher ni conserver ses coordonnées. La source doit être GPS, âgée de 120 s au maximum et précise à 50 m au maximum. Le cercle d’incertitude doit tenir dans un rayon local de 120 m autour du point de référence CHU ; ces seuils sont des choix conservateurs de l’application, pas les paramètres de Bookit. Si la localisation n’est pas disponible, utiliser le portail officiel à l’arrivée.
+- **Tester le POST HTTP local** lance un vrai serveur HTTP temporaire sur 127.0.0.1 et envoie un POST encodé en formulaire avec les coordonnées de référence et un code fictif. Il vérifie le contrat et le traitement de réponse. Il ne teste pas le serveur Bookit et ne modifie aucun statut réel.
+- `auto_checkin: true` + mode `schedule` active le check-in réel dans la fenêtre −10/+30 min, uniquement si une réservation confirmée contient l’identifiant d’implantation CHU vérifié (878), son propre code et une position GPS récente réellement fournie par HA. Les anciennes réservations sans implantation enregistrée restent manuelles, sauf la place exacte 159820 précédemment vérifiée au CHU. Aucun code ni coordonnées ne sont conservés dans le journal ; le résultat est dans `checkin_results`. Une seule tentative persistante, même après redémarrage. En cas d’incertitude ou refus, vérifier Bookit manuellement. Aucun check-out automatique.
+- Le bouton **Faire le check-in réel (GPS HA requis)** permet un test de production sur place, avec la même vérification de présence et le même verrou que le planificateur. Saisir `CHECKIN` explicitement. Les coordonnées simulées ne sont jamais utilisées dans ce parcours.
+- Cette intégration HAOS et le POST de production doivent encore être validés en conditions réelles. Un appareil sans localisation exploitable ne déclenche pas de check-in automatique.

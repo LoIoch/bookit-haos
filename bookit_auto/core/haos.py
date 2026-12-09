@@ -9,17 +9,15 @@ import requests
 from cryptography.fernet import Fernet, InvalidToken
 import base64
 import app, engine, diagnostic_bookit as diag, consent_page, reservation, session_store
-from myunicast.auth import prepare_login, complete_login, is_signed_in
-from myunicast.extract import parse_courses
-from myunicast.http import BASE, UnicastError
+from university_auth import prepare_login, complete_login, is_signed_in, AuthError
 
 TZ = ZoneInfo('Europe/Brussels')
 DATA = Path('/data')
-VERSION = '0.6.2'
+VERSION = '0.7.2'
 DAY_KEYS=('monday','tuesday','wednesday','thursday','friday','saturday','sunday')
 import report_web
-import scheduling
-import seat_resolver, manual_test, threading
+import scheduling, job_plan, booking_history
+import seat_resolver, manual_test, threading, checkin, ha_location
 
 def hm(s):
     if not isinstance(s,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',s):
@@ -42,7 +40,8 @@ def options(raw):
         legacy=raw.get('weekdays',[])
         if not isinstance(legacy,list) or any(type(d) is not int or not 1<=d<=7 for d in legacy):raise ValueError('invalid_weekdays')
         days=set(legacy)
-    if mode=='schedule' and not days:raise ValueError('select_days')
+    jobs=job_plan.parse(raw.get('scheduled_jobs',[]),TZ)
+    if mode=='schedule' and not days and not jobs:raise ValueError('select_days')
     trigger=hm(raw.get('trigger','21:00'))
     def interval(first,last,defaults,required):
         start,end=raw.get(first,defaults[0]),raw.get(last,defaults[1])
@@ -60,7 +59,9 @@ def options(raw):
     if type(consent) is not bool:raise ValueError('invalid_consent')
     retention=raw.get('log_retention',100)
     if type(retention) is not int or not 10<=retention<=365:raise ValueError('invalid_log_retention')
-    return dict(mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention)
+    auto=raw.get('auto_checkin',False);entity=raw.get('location_entity','')
+    if type(auto) is not bool or not isinstance(entity,str) or (entity and not ha_location.ENTITY.fullmatch(entity)) or (auto and not entity):raise ValueError('invalid_location_configuration')
+    return dict(auto_checkin=auto,location_entity=entity,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs)
 
 def interval_for(day,cfg):
     return cfg.get('manual_interval') or cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]
@@ -170,7 +171,7 @@ def perform(cfg,root,events,now,live=False,opening=None):
     cache=Cache(root,cfg)
     with TemporaryDirectory() as d:
         c=diag.MemoryClient(Path(d)/'unused',load=False)
-        # A fresh daily LDAP session is safer than an old MyUniCast cookie whose IdP has expired.
+        # A fresh daily LDAP session avoids expired IdP sessions.
         # Recent successful sessions can still be reused (e.g. diagnostic just before opening).
         try:recent=0<=clock.time()-cache.path.stat().st_mtime<=3600
         except OSError:recent=False
@@ -181,33 +182,40 @@ def perform(cfg,root,events,now,live=False,opening=None):
             with scheduling.phase(events,'authentication'):
                 r,f=prepare_login(c)
                 if f is not None:
-                    complete_login(c,r,f,cfg['username'],cfg['password'])
-                    page=c.get(BASE+'/mes_cours')
+                    page=complete_login(c,r,f,cfg['username'],cfg['password'])
                 else:page=r
                 signed=is_signed_in(page)
-                count=len(parse_courses(page.text,page.url)) if signed else 0
-                events.append({'test':'authenticated_courses','signed_in_marker':signed,'course_count':count})
-                if not (signed and count):raise engine.Stop('unconfirmed_login')
+                events.append({'test':'university_authenticated','signed_in_marker':signed})
+                if not signed:raise AuthError('unconfirmed_login')
                 cache_save(cache,c.session.cookies,events,'authentication')
             transport=diag.BookitDryRun(c.session,events)
+            candidates=[]
             with scheduling.phase(events,'warmup'):
-                seat_page=transport.call('GET',app.SEAT)
-                found,metadata=seat_resolver.detect(seat_page,cfg['ids']['seat_id'])
-                # Preserve the historically verified default only if the page itself matches.
-                source='page'
-                if found is None and metadata.get('page_verified') and metadata.get('candidate_count')==0 and cfg['ids']['seat_id']==159820:
-                    found={'seat_id':159820,'eid':10407,'gid':2839,'lid':878};source='known_default'
-                events.append({'test':'seat_discovery',**metadata,'source':source if found else 'unresolved','ids':found})
-                if found is None:
-                    events.append({'test':'booking','result':'seat_metadata_ambiguous' if metadata.get('candidate_count',0)>1 else 'seat_metadata_unresolved'});return
-                cfg={**cfg,'ids':found};app.configure_seat(found)
+                for seat in cfg.get('candidate_seats',(cfg['ids']['seat_id'],)):
+                    app.select_seat(seat)
+                    seat_page=transport.call('GET',app.SEAT)
+                    found,metadata=seat_resolver.detect(seat_page,seat)
+                    source='page'
+                    if found is None and metadata.get('page_verified') and metadata.get('candidate_count')==0 and seat==159820:
+                        found={'seat_id':159820,'eid':10407,'gid':2839,'lid':878};source='known_default'
+                    events.append({'test':'seat_discovery',**metadata,'source':source if found else 'unresolved','ids':found,'seat_id':seat})
+                    if found is None:
+                        events.append({'test':'booking','result':'seat_metadata_ambiguous' if metadata.get('candidate_count',0)>1 else 'seat_metadata_unresolved'});return
+                    candidates.append(found)
             if opening is not None:
                 with scheduling.phase(events,'wait_opening'):
                     allowed=scheduling.wait_open(opening,lambda:datetime.now(TZ),sleep=clock.sleep)
                 if not allowed:
                     events.append({'test':'booking','result':'opening_window_missed'});return
                 events.append({'test':'opening_reached','delay_ms':round((datetime.now(TZ).timestamp()-opening.timestamp())*1000)})
-            selected=choose_interval(cfg,day,transport,events,opening if live else None)
+            selected=None
+            for found in candidates:
+                cfg={**cfg,'ids':found};app.configure_seat(found)
+                events.append({'test':'candidate_seat','seat_id':found['seat_id']})
+                # Alternative seats are queried once each; retry only the usual single-seat opening.
+                retry_opening=opening if live and len(candidates)==1 and ('job_id' not in cfg or (opening is not None and (day-opening.date()).days==4 and opening.time()==time(21))) else None
+                selected=choose_interval(cfg,day,transport,events,retry_opening)
+                if selected is not None:break
             if selected is None:return
             slots,start,end=selected
             if 'manual_day' in cfg and start<=datetime.now(TZ).replace(tzinfo=None):
@@ -229,7 +237,7 @@ def perform(cfg,root,events,now,live=False,opening=None):
             allowed={'sso_not_reused','consent_declined','auth_page','http_error','saml_form','redirect_limit','post_redirect','unknown_host','final_forbidden','post_forbidden'}
             events.append({'test':'bookit_stop','code':e.code if e.code in allowed else 'other'})
             if e.code=='sso_not_reused':cache.reset()
-        except UnicastError:
+        except AuthError:
             cache.reset();events.append({'test':'auth_stop','result':'not_confirmed'})
         except engine.LimitStop:events.append({'test':'bookit_stop','code':'booking_limit'})
         except engine.CartRefused:events.append({'test':'bookit_stop','code':'server_refused'})
@@ -238,19 +246,25 @@ def perform(cfg,root,events,now,live=False,opening=None):
         finally:c.session.close()
 
 class PersistentEvents(list):
-    """Only already-sanitized events; checkpoint each event, even before checkout."""
+    """Buffered sanitized events; durable checkpoint before checkout and at finish."""
     def __init__(self,root,now,live,retention):
         super().__init__()
         self.root=root;self.retention=retention;self.now=now;self.live=live;self.started=clock.monotonic()
         self.path=root/'reports'/(now.strftime('%Y%m%dT%H%M%S')+'-'+secrets.token_hex(4)+'.json')
+        self.last_write=0;self.checkpoint_ms=0;self.checkpoint_count=0
         self.write(False)
     def document(self,complete):
-        return {'version':VERSION,'mode':'schedule' if self.live else 'diagnostic','time':self.now.isoformat(),'complete':complete,'duration_ms':round((clock.monotonic()-self.started)*1000),'events':list(self)}
+        return {'version':VERSION,'mode':'schedule' if self.live else 'diagnostic','time':self.now.isoformat(),'complete':complete,'duration_ms':round((clock.monotonic()-self.started)*1000),'checkpoint_ms':round(self.checkpoint_ms),'checkpoint_count':self.checkpoint_count,'events':list(self)}
     def write(self,complete):
+        started=clock.monotonic()
         data=json.dumps(self.document(complete),ensure_ascii=False,indent=2).encode()
         atomic(self.path,data);atomic(self.root/'last-report.json',data)
+        self.last_write=clock.monotonic()
+        self.checkpoint_ms+=(self.last_write-started)*1000;self.checkpoint_count+=1
     def append(self,event):
-        super().append({**event,'elapsed_ms':round((clock.monotonic()-self.started)*1000),'at':datetime.now(TZ).isoformat(timespec='milliseconds')});self.write(False)
+        super().append({**event,'elapsed_ms':round((clock.monotonic()-self.started)*1000),'at':datetime.now(TZ).isoformat(timespec='milliseconds')})
+        if len(self)==1 or event.get('test') in ('booking_confirmation','booking_result') or clock.monotonic()-self.last_write>=2:
+            self.write(False)
     def finish(self):
         self.write(True)
         for p in sorted(self.path.parent.glob('*.json'),reverse=True)[self.retention:]:
@@ -259,7 +273,8 @@ class PersistentEvents(list):
 
 def run_once(cfg,root,now,live=False,opening=None):
     events=PersistentEvents(root,now,live,cfg['retention'])
-    if 'manual_day' in cfg:events.append({'test':'manual_test','real':live})
+    if 'job_id' in cfg:events.append({'test':'scheduled_job','id':cfg['job_id']})
+    elif 'manual_day' in cfg:events.append({'test':'manual_test','real':live})
     day=target_for(opening or now,cfg);start,end=interval_for(day,cfg)
     events.append({'test':'run_started','target_date':day.isoformat(),'opening':opening.isoformat() if opening else None,'seat_id':cfg['ids']['seat_id'],'start':start.strftime('%H:%M') if start else None,'end':end.strftime('%H:%M') if end else None})
     try:perform(cfg,root,events,now,live,opening)
@@ -274,10 +289,15 @@ def public_status(cfg,root):
     if cfg['mode']=='schedule':
         for opening in scheduling.upcoming(now,cfg,root):
             day=target_for(opening,cfg);start,end=interval_for(day,cfg)
-            plans.append({'opening':opening.isoformat(),'target':day.isoformat(),'start':fmt(start),'end':fmt(end)})
+            plans.append({'opening':opening.isoformat(),'target':day.isoformat(),'start':fmt(start),'end':fmt(end),'seats':[cfg['ids']['seat_id']],'kind':'Récurrent'})
+        for j in job_plan.upcoming(now,cfg,root):
+            plans.append({'opening':j['at'].isoformat(),'target':j['day'].isoformat(),'start':fmt(j['start']),'end':fmt(j['end']),'seats':list(j['seats']),'kind':'Ponctuel'})
+        plans.sort(key=lambda p:datetime.fromisoformat(p['opening']).timestamp())
     return {'version':VERSION,'mode':cfg['mode'],'now':now.isoformat(),'seat_id':cfg['ids']['seat_id'],
             'offset':cfg['offset'],'trigger':fmt(cfg['trigger']),'days':sorted(cfg['days']),
-            'profiles':{k:[fmt(t) for t in v] for k,v in cfg['profiles'].items()},'plans':plans,'manual_enabled':bool(cfg['username'] and cfg['password'])}
+            'profiles':{k:[fmt(t) for t in v] for k,v in cfg['profiles'].items()},'plans':plans,'manual_enabled':bool(cfg['username'] and cfg['password']),
+            'auto_checkin':cfg['auto_checkin'],'location_entity':cfg['location_entity'],
+            'jobs':[{'at':j['at'].isoformat(),'date':j['day'].isoformat(),'start':fmt(j['start']),'end':fmt(j['end']),'seats':list(j['seats']),'state':job_plan.state(now,root,j)} for j in cfg['jobs']]}
 
 def main():
     os.umask(0o077)
@@ -300,8 +320,8 @@ def main():
         try:request=manual_test.parse(form,now)
         except (ValueError,TypeError,OverflowError):return 'invalid_request'
         if cfg['mode']=='schedule':
-            upcoming=scheduling.upcoming(now,cfg,root,limit=1)
-            if upcoming and upcoming[0].timestamp()-now.timestamp()<600:return 'schedule_near'
+            upcoming=scheduling.upcoming(now,cfg,root,limit=1)+[j['at'] for j in job_plan.upcoming(now,cfg,root)]
+            if upcoming and min(t.timestamp() for t in upcoming)-now.timestamp()<600:return 'schedule_near'
         if request['live'] and (root/'bookings'/(request['day'].isoformat()+'.json')).exists():return 'duplicate_guard'
         if not gate.acquire(False):return 'busy'
         def worker():
@@ -310,18 +330,47 @@ def main():
         try:threading.Thread(target=worker,daemon=True).start()
         except Exception:gate.release();return 'local_error'
         return 'started'
-    def status():return {**public_status(cfg,root),'busy':gate.locked()}
-    report_web.start(root,status,manual_submit)
+    location_status='location_not_configured' if not cfg['location_entity'] else 'location_not_checked'
+    def location_test():
+        nonlocal location_status
+        location_status,_=ha_location.read(cfg['location_entity'],datetime.now(TZ))
+        return location_status
+    def live_checkin():
+        nonlocal location_status
+        if not gate.acquire(False):return 'busy'
+        try:
+            result=checkin.run_due(root,cfg['location_entity'],datetime.now(TZ))
+            if result.startswith('location_'):
+                location_status=result;return result
+            return 'checkin_live_'+result
+        except (OSError,ValueError):return 'local_error'
+        finally:gate.release()
+    def status():return {**public_status(cfg,root),'busy':gate.locked(),'location_status':location_status}
+    report_web.start(root,status,manual_submit,location_test,live_checkin)
     print('Bookit Auto '+VERSION+' | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
     if cfg['mode']=='diagnostic':
         with gate:run_once(cfg,root,datetime.now(TZ),False)
     if cfg['mode']=='schedule':print('Planification active à '+cfg['trigger'].strftime('%H:%M')+' ; une tentative par jour sélectionné.',flush=True)
+    last_check=0
     while True:
         now=datetime.now(TZ)
+        job=job_plan.active(now,cfg,root) if cfg['mode']=='schedule' else None
         opening=scheduling.active_opening(now,cfg) if cfg['mode']=='schedule' else None
-        if opening is not None and gate.acquire(False):
+        if job is not None and gate.acquire(False):
+            try:
+                if claim(job_plan.guard(root,job)):run_once(job_plan.configuration(cfg,job),root,now,True,job['at'])
+            finally:gate.release()
+        elif opening is not None and gate.acquire(False):
             try:
                 if claim(root/'attempts'/(opening.date().isoformat()+'.lock')):run_once(cfg,root,now,True,opening)
+            finally:gate.release()
+        elif cfg['mode']=='schedule' and cfg['auto_checkin'] and clock.monotonic()-last_check>=30 and gate.acquire(False):
+            try:
+                last_check=clock.monotonic()
+                result=checkin.run_due(root,cfg['location_entity'],now)
+                if result.startswith('location_'):location_status=result
+                if result in ('confirmed','not_confirmed','unknown'):print('Check-in : '+result,flush=True)
+            except (OSError,ValueError):print('Check-in : erreur locale',flush=True)
             finally:gate.release()
         clock.sleep(1 if cfg['mode']=='schedule' else 30)
 

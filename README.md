@@ -27,3 +27,6 @@ python -m unittest discover -v
 Ne jamais publier les identifiants, cookies, fichiers HAR, rapports bruts ou sauvegardes HAOS. Le mode par défaut est `idle`.
 
 La version 0.7.2 ajoute la lecture d’un `device_tracker` Home Assistant, un diagnostic de position et un test HTTP sur un serveur local simulé. Le check-in automatique réel, désactivé par défaut, exige une position GPS récente dans la zone CHU et une réservation confirmée de cette implantation. Voir [notes check-in](CHECKIN_RESEARCH.md). Le nouveau parcours réel reste à valider sur HAOS.
+
+### Source de localisation (0.7.3)
+Le mode `gps` reste le défaut. Pour le mode `fixed`, renseigner `fixed_latitude` et `fixed_longitude` en degrés décimaux et laisser `location_entity` vide. La restriction CHU et le périmètre local restent actifs. Les coordonnées fixes ne prouvent pas la présence réelle : ne les utiliser en production que si cette méthode est autorisée et si l'utilisateur est effectivement sur place. Redémarrer après configuration. Le mode `schedule`, `auto_checkin: true` et le code associé à la réservation restent requis pour le planificateur.

@@ -1,4 +1,4 @@
-"""Read a single explicitly configured HA GPS device. No writes or coordinates in logs."""
+"""Read a configured HA GPS device or fixed coordinates. No writes or coordinates in logs."""
 from dataclasses import dataclass
 from datetime import datetime
 import math, os, re
@@ -57,3 +57,27 @@ def read(entity,now):
             if r.status_code!=200:return 'location_api_unavailable',None
             return assess(r.json(),entity,now)
     except (requests.RequestException,ValueError):return 'location_api_unavailable',None
+
+
+@dataclass(frozen=True)
+class FixedCoordinates:
+    latitude: float
+    longitude: float
+
+
+def read_source(config, now):
+    """A configured reference is not an observed GPS position."""
+    if isinstance(config, str):  # compatibility with the 0.7.2 API
+        return read(config, now)
+    if config.get('location_mode', 'gps') == 'gps':
+        return read(config.get('location_entity', ''), now)
+    if config.get('location_mode') != 'fixed':
+        return 'location_invalid', None
+    try:
+        lat = number(config['fixed_latitude'], -90, 90)
+        lon = number(config['fixed_longitude'], -180, 180)
+    except (ValueError, KeyError, TypeError):
+        return 'location_invalid', None
+    if distance(lat, lon) > RADIUS:
+        return 'location_outside', None
+    return 'location_fixed_ready', FixedCoordinates(lat, lon)

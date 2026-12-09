@@ -13,7 +13,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 TZ = ZoneInfo('Europe/Brussels')
 DATA = Path('/data')
-VERSION = '0.7.2'
+VERSION = '0.7.3'
 DAY_KEYS=('monday','tuesday','wednesday','thursday','friday','saturday','sunday')
 import report_web
 import scheduling, job_plan, booking_history
@@ -60,8 +60,16 @@ def options(raw):
     retention=raw.get('log_retention',100)
     if type(retention) is not int or not 10<=retention<=365:raise ValueError('invalid_log_retention')
     auto=raw.get('auto_checkin',False);entity=raw.get('location_entity','')
-    if type(auto) is not bool or not isinstance(entity,str) or (entity and not ha_location.ENTITY.fullmatch(entity)) or (auto and not entity):raise ValueError('invalid_location_configuration')
-    return dict(auto_checkin=auto,location_entity=entity,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs)
+    location_mode=raw.get('location_mode','gps')
+    if location_mode not in ('gps','fixed') or type(auto) is not bool or not isinstance(entity,str):
+        raise ValueError('invalid_location_configuration')
+    if location_mode=='gps' and ((entity and not ha_location.ENTITY.fullmatch(entity)) or (auto and not entity)):
+        raise ValueError('invalid_location_configuration')
+    fixed_latitude=ha_location.number(raw.get('fixed_latitude',0.0),-90,90)
+    fixed_longitude=ha_location.number(raw.get('fixed_longitude',0.0),-180,180)
+    if location_mode=='fixed' and auto and ha_location.distance(fixed_latitude,fixed_longitude)>ha_location.RADIUS:
+        raise ValueError('invalid_location_configuration')
+    return dict(auto_checkin=auto,location_entity=entity,location_mode=location_mode,fixed_latitude=fixed_latitude,fixed_longitude=fixed_longitude,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs)
 
 def interval_for(day,cfg):
     return cfg.get('manual_interval') or cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]
@@ -296,7 +304,7 @@ def public_status(cfg,root):
     return {'version':VERSION,'mode':cfg['mode'],'now':now.isoformat(),'seat_id':cfg['ids']['seat_id'],
             'offset':cfg['offset'],'trigger':fmt(cfg['trigger']),'days':sorted(cfg['days']),
             'profiles':{k:[fmt(t) for t in v] for k,v in cfg['profiles'].items()},'plans':plans,'manual_enabled':bool(cfg['username'] and cfg['password']),
-            'auto_checkin':cfg['auto_checkin'],'location_entity':cfg['location_entity'],
+            'auto_checkin':cfg['auto_checkin'],'location_entity':cfg['location_entity'],'location_mode':cfg.get('location_mode','gps'),
             'jobs':[{'at':j['at'].isoformat(),'date':j['day'].isoformat(),'start':fmt(j['start']),'end':fmt(j['end']),'seats':list(j['seats']),'state':job_plan.state(now,root,j)} for j in cfg['jobs']]}
 
 def main():
@@ -330,16 +338,16 @@ def main():
         try:threading.Thread(target=worker,daemon=True).start()
         except Exception:gate.release();return 'local_error'
         return 'started'
-    location_status='location_not_configured' if not cfg['location_entity'] else 'location_not_checked'
+    location_status='location_not_configured' if cfg['location_mode']=='gps' and not cfg['location_entity'] else 'location_not_checked'
     def location_test():
         nonlocal location_status
-        location_status,_=ha_location.read(cfg['location_entity'],datetime.now(TZ))
+        location_status,_=ha_location.read_source(cfg,datetime.now(TZ))
         return location_status
     def live_checkin():
         nonlocal location_status
         if not gate.acquire(False):return 'busy'
         try:
-            result=checkin.run_due(root,cfg['location_entity'],datetime.now(TZ))
+            result=checkin.run_due(root,cfg,datetime.now(TZ))
             if result.startswith('location_'):
                 location_status=result;return result
             return 'checkin_live_'+result
@@ -367,7 +375,7 @@ def main():
         elif cfg['mode']=='schedule' and cfg['auto_checkin'] and clock.monotonic()-last_check>=30 and gate.acquire(False):
             try:
                 last_check=clock.monotonic()
-                result=checkin.run_due(root,cfg['location_entity'],now)
+                result=checkin.run_due(root,cfg,now)
                 if result.startswith('location_'):location_status=result
                 if result in ('confirmed','not_confirmed','unknown'):print('Check-in : '+result,flush=True)
             except (OSError,ValueError):print('Check-in : erreur locale',flush=True)

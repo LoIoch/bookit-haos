@@ -1,4 +1,4 @@
-"""Check-in eligibility, isolated HTTP tests and GPS-gated live submission."""
+"""Check-in eligibility, isolated HTTP tests and configured-source live submission."""
 from datetime import datetime, date, time, timedelta
 from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
@@ -66,7 +66,7 @@ def simulate(root, form):
     result = response_state(200, {'isCheckIn': True, 'html': '<form id="s-lc-checkout-form"></form>', 'time': 'Heure simulée'})
     return 'checkin_sim_ok' if result == 'confirmed' else 'checkin_sim_invalid'
 
-# Live execution uses only HA's configured GPS tracker, never the loopback fixture.
+# Live execution uses the selected source, never the loopback fixture.
 # Limit automation to the verified CHU location ID; legacy rows are manual only.
 import json, os, secrets
 import requests
@@ -99,15 +99,16 @@ def known_chu(row):
     return row.get('lid')==CHU_LID or (row.get('lid') is None and row.get('seat_id')==159820)
 
 def run_due(root,entity,now):
-    """One actual submission for a confirmed CHU reservation and recent GPS location.
+    """One actual submission for a confirmed CHU reservation and a validated configured location source.
     No retries on ambiguous or negative responses. Other locations remain manual.
     """
     rows=[r for r in booking_history.read(root) if known_chu(r) and eligibility(r,now)=='awaiting_presence' and stored_state(root,r) is None]
     if len(rows)!=1:return 'no_due_checkin'
-    status,pos=ha_location.read(entity,now)
-    if status!='location_ready' or pos is None:return status
+    status,pos=ha_location.read_source(entity,now)
+    if status not in ('location_ready','location_fixed_ready') or pos is None:return status
     row=rows[0]; current=datetime.now(TZ)
-    if eligibility(row,current)!='awaiting_presence' or not 0<=current.timestamp()-pos.observed.timestamp()<=ha_location.MAX_AGE:return 'location_stale'
+    if eligibility(row,current)!='awaiting_presence':return 'no_due_checkin'
+    if status=='location_ready' and not 0<=current.timestamp()-pos.observed.timestamp()<=ha_location.MAX_AGE:return 'location_stale'
     path=state_file(root,row);path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     record={'state':'unknown','at':current.isoformat()}
     try:

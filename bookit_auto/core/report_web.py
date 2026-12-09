@@ -59,7 +59,7 @@ def summarize(report):
 
 def line(key,val):return f'<div class="line"><span>{safe(key)}</span><strong>{safe(val)}</strong></div>'
 def tag(label,kind=''):return f'<span class="tag {kind}">{safe(label)}</span>'
-LOCATION_LABELS={'location_ready':'Position GPS récente dans la zone CHU','location_not_configured':'Appareil non configuré','location_not_checked':'Position non vérifiée','location_unavailable':'Appareil indisponible','location_api_unavailable':'API Home Assistant indisponible','location_not_gps':'Source non GPS','location_stale':'Position trop ancienne','location_inaccurate':'Position trop imprécise','location_outside':'Hors zone CHU','location_invalid':'Position invalide'}
+LOCATION_LABELS={'location_fixed_ready':'Coordonnées fixes valides (présence non mesurée)','location_ready':'Position GPS récente dans la zone CHU','location_not_configured':'Appareil non configuré','location_not_checked':'Position non vérifiée','location_unavailable':'Appareil indisponible','location_api_unavailable':'API Home Assistant indisponible','location_not_gps':'Source non GPS','location_stale':'Position trop ancienne','location_inaccurate':'Position trop imprécise','location_outside':'Hors zone CHU','location_invalid':'Position invalide'}
 
 def dashboard(root,status,csrf=None,notice=None):
     reports=[]
@@ -113,11 +113,13 @@ def dashboard(root,status,csrf=None,notice=None):
         parts.append(line(date_label(j['at'])+' → '+date_label(j['date'])+' · '+j['start']+' – '+j['end']+' · '+ ' → '.join(map(str,j['seats'])),j['state']))
     if not status.get('jobs'):parts.append('<p>Aucune programmation ponctuelle.</p>')
     parts.append('</section><section class="card"><h2>Réservations enregistrées</h2><p class="sub">Historique local indépendant de la rétention des rapports. Une réservation confirmée dans le passé peut avoir été annulée sur Bookit. Code de check-in associé uniquement à cette date, à remplir depuis ton e-mail. Check-in officiel à ton arrivée : 30 minutes après le début au plus tard.</p>')
-    parts.append('<h3>Localisation Home Assistant</h3>'+line('Appareil',status.get('location_entity') or 'Non configuré')+line('Check-in automatique','Activé en mode schedule' if status.get('auto_checkin') else 'Désactivé')+line('Position',LOCATION_LABELS.get(status.get('location_status'),'Non vérifiée')))
+    parts.append('<h3>Source de localisation</h3>'+line('Source','Coordonnées fixes' if status.get('location_mode')=='fixed' else 'GPS Home Assistant')+line('Appareil','Non requis' if status.get('location_mode')=='fixed' else (status.get('location_entity') or 'Non configuré'))+line('Check-in automatique','Activé en mode schedule' if status.get('auto_checkin') else 'Désactivé')+line('Position',LOCATION_LABELS.get(status.get('location_status'),'Non vérifiée')))
+    if status.get('location_mode')=='fixed':
+        parts.append('<p class="sub">Les coordonnées configurées ne mesurent pas la présence physique. Utiliser uniquement sur place et si cette méthode est autorisée.</p>')
     if csrf:
-        for action,label in [('location-test','Vérifier la localisation HA'),('checkin-http-test','Tester le POST HTTP local')]:
+        for action,label in [('location-test','Vérifier les coordonnées fixes' if status.get('location_mode')=='fixed' else 'Vérifier la localisation HA'),('checkin-http-test','Tester le POST HTTP local')]:
             parts.append('<form method="post" action="'+action+'"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><button class="btn">'+label+'</button></form>')
-        parts.append('<form method="post" action="checkin-live"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><label>Test réel sur place — saisir CHECKIN<input name="confirm" autocomplete="off" required></label><button class="btn">Faire le check-in réel (GPS HA requis)</button></form>')
+        parts.append('<form method="post" action="checkin-live"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><label>Test réel sur place — saisir CHECKIN<input name="confirm" autocomplete="off" required></label><button class="btn">Faire le check-in réel</button></form>')
         parts.append('<p class="sub">Le test HTTP utilise un serveur local, un code fictif et les coordonnées de référence du CHU. Il ne valide aucune présence auprès de Bookit.</p>')
     history=booking_history.read(root)
     try: current=datetime.fromisoformat(status.get("now", ""))

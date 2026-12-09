@@ -1,3 +1,8 @@
+# 0.7.3 — source de coordonnées configurable
+- Modes gps (par défaut) et fixed ; contrôles de plage et périmètre CHU conservés.
+- Aucun appareil requis en mode fixed ; les coordonnées ne constituent pas une mesure de présence.
+- Verrous, fenêtre et contrôle de réponse conservés. Validation réelle HAOS à effectuer.
+
 # 0.7.2 — localisation HA et test HTTP
 
 - Accès en lecture au tracker GPS explicitement configuré via le proxy HA. Contrôle de fraîcheur, précision et périmètre CHU, sans journalisation des coordonnées.

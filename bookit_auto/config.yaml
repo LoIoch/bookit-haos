@@ -1,5 +1,5 @@
 name: "Bookit Auto ULiège"
-version: "0.7.3"
+version: "0.7.4"
 slug: "bookit_auto"
 description: "Réservation personnelle configurable, en HTTP. Mode inactif par défaut."
 arch:
@@ -38,6 +38,7 @@ options:
   consent_reviewed: false
   log_retention: 100
   scheduled_jobs: []
+  mail_import_enabled: false
   auto_checkin: false
   location_entity: ""
   location_mode: gps
@@ -65,6 +66,7 @@ schema:
   sunday_end: str
   consent_reviewed: bool
   log_retention: int(10,365)
+  mail_import_enabled: bool
   auto_checkin: bool
   location_entity: str
   location_mode: list(gps|fixed)

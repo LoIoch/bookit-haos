@@ -1,3 +1,9 @@
+# 0.7.4 — import des codes depuis IMAP Home Assistant
+- Écoute WebSocket privée du dossier bookit, reconnexion automatique et indicateurs dans le tableau de bord.
+- Association conservatrice à une réservation CHU confirmée (date, début, fin et place). Aucun écrasement de code existant.
+- Aucun accès supplémentaire à Gmail, aucune modification du moteur de réservation ni du check-in.
+- Validation réelle du flux IMAP sur HAOS à effectuer.
+
 # 0.7.3 — source de coordonnées configurable
 - Modes gps (par défaut) et fixed ; contrôles de plage et périmètre CHU conservés.
 - Aucun appareil requis en mode fixed ; les coordonnées ne constituent pas une mesure de présence.

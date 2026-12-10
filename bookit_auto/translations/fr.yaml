@@ -65,6 +65,9 @@ configuration:
   scheduled_jobs:
     name: Réservations ponctuelles programmées
     description: Liste facultative. at = date et heure de déclenchement (AAAA-MM-JJ HH:MM) ; date = jour réservé ; start/end = HH:MM ; seats = liens Bookit ou IDs exacts séparés par des virgules, dans l'ordre de préférence. Activer schedule.
+  mail_import_enabled:
+    name: Import automatique des codes par IMAP Home Assistant
+    description: Écoute les événements imap_content du dossier bookit. Associe seulement les confirmations à une réservation locale vérifiée.
   auto_checkin:
     name: Check-in automatique
     description: Désactivé par défaut. Mode schedule et source de localisation valide au CHU nécessaires. Le mode fixed ne mesure pas la présence. Aucun essai répété.

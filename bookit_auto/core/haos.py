@@ -13,11 +13,11 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 TZ = ZoneInfo('Europe/Brussels')
 DATA = Path('/data')
-VERSION = '0.7.3'
+VERSION = '0.7.4'
 DAY_KEYS=('monday','tuesday','wednesday','thursday','friday','saturday','sunday')
 import report_web
 import scheduling, job_plan, booking_history
-import seat_resolver, manual_test, threading, checkin, ha_location
+import seat_resolver, manual_test, threading, checkin, ha_location, mail_import
 
 def hm(s):
     if not isinstance(s,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',s):
@@ -59,6 +59,8 @@ def options(raw):
     if type(consent) is not bool:raise ValueError('invalid_consent')
     retention=raw.get('log_retention',100)
     if type(retention) is not int or not 10<=retention<=365:raise ValueError('invalid_log_retention')
+    mail_enabled=raw.get('mail_import_enabled',False)
+    if type(mail_enabled) is not bool:raise ValueError('invalid_mail_configuration')
     auto=raw.get('auto_checkin',False);entity=raw.get('location_entity','')
     location_mode=raw.get('location_mode','gps')
     if location_mode not in ('gps','fixed') or type(auto) is not bool or not isinstance(entity,str):
@@ -69,7 +71,7 @@ def options(raw):
     fixed_longitude=ha_location.number(raw.get('fixed_longitude',0.0),-180,180)
     if location_mode=='fixed' and auto and ha_location.distance(fixed_latitude,fixed_longitude)>ha_location.RADIUS:
         raise ValueError('invalid_location_configuration')
-    return dict(auto_checkin=auto,location_entity=entity,location_mode=location_mode,fixed_latitude=fixed_latitude,fixed_longitude=fixed_longitude,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs)
+    return dict(mail_import_enabled=mail_enabled,auto_checkin=auto,location_entity=entity,location_mode=location_mode,fixed_latitude=fixed_latitude,fixed_longitude=fixed_longitude,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs)
 
 def interval_for(day,cfg):
     return cfg.get('manual_interval') or cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]
@@ -322,6 +324,8 @@ def main():
         print('Configuration invalide : vérifier les options, puis redémarrer.',flush=True)
         while True:clock.sleep(30)
     gate=threading.Lock()
+    mail=mail_import.Listener(root,gate) if cfg['mail_import_enabled'] else None
+    if mail is not None:mail.start()
     def manual_submit(form):
         now=datetime.now(TZ)
         if not cfg['username'] or not cfg['password']:return 'credentials_required'
@@ -353,7 +357,7 @@ def main():
             return 'checkin_live_'+result
         except (OSError,ValueError):return 'local_error'
         finally:gate.release()
-    def status():return {**public_status(cfg,root),'busy':gate.locked(),'location_status':location_status}
+    def status():return {**public_status(cfg,root),'busy':gate.locked(),'location_status':location_status,**(mail.status() if mail is not None else {'mail_connection':'disabled'})}
     report_web.start(root,status,manual_submit,location_test,live_checkin)
     print('Bookit Auto '+VERSION+' | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
     if cfg['mode']=='diagnostic':

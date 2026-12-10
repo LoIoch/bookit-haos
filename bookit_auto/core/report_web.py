@@ -121,6 +121,9 @@ def dashboard(root,status,csrf=None,notice=None):
             parts.append('<form method="post" action="'+action+'"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><button class="btn">'+label+'</button></form>')
         parts.append('<form method="post" action="checkin-live"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><label>Test réel sur place — saisir CHECKIN<input name="confirm" autocomplete="off" required></label><button class="btn">Faire le check-in réel</button></form>')
         parts.append('<p class="sub">Le test HTTP utilise un serveur local, un code fictif et les coordonnées de référence du CHU. Il ne valide aucune présence auprès de Bookit.</p>')
+    mail_connections={'disabled':'Désactivé','connecting':'Connexion…','connected':'Écoute active','disconnected':'Déconnecté — reconnexion','no_token':'API Supervisor indisponible'}
+    mail_results={'waiting':'En attente de confirmation','imported':'Code importé','duplicate':'Code déjà présent','conflict':'Code différent — vérifier manuellement','no_match':'Aucune réservation confirmée correspondante','seat_unverified':'Place non reconnue — vérifier manuellement','ignored':'Événement ignoré','busy':'Occupé — renvoyer le mail','local_error':'Erreur locale'}
+    parts.append('<h3>Import des codes par e-mail</h3>'+line('IMAP Home Assistant',mail_connections.get(status.get('mail_connection'),'Désactivé'))+line('Dernier résultat',mail_results.get(status.get('mail_result'),'—'))+line('Dernier traitement',date_label(status.get('mail_last_at')))+line('Codes importés depuis le démarrage',status.get('mail_count',0)))
     history=booking_history.read(root)
     try: current=datetime.fromisoformat(status.get("now", ""))
     except (TypeError, ValueError): current=datetime.now(checkin.TZ)

@@ -30,3 +30,7 @@ La version 0.7.2 ajoute la lecture d’un `device_tracker` Home Assistant, un di
 
 ### Source de localisation (0.7.3)
 Le mode `gps` reste le défaut. Pour le mode `fixed`, renseigner `fixed_latitude` et `fixed_longitude` en degrés décimaux et laisser `location_entity` vide. La restriction CHU et le périmètre local restent actifs. Les coordonnées fixes ne prouvent pas la présence réelle : ne les utiliser en production que si cette méthode est autorisée et si l'utilisateur est effectivement sur place. Redémarrer après configuration. Le mode `schedule`, `auto_checkin: true` et le code associé à la réservation restent requis pour le planificateur.
+
+
+### Import des codes de check-in (0.7.4)
+Activer `mail_import_enabled` après avoir configuré l’intégration IMAP Home Assistant sur le libellé Gmail `bookit`, avec le modèle personnalisé documenté dans [DOCS](bookit_auto/DOCS.md#-import-des-codes-avec-imap-home-assistant-074). Les codes sont associés aux réservations confirmées correspondantes ; aucun second mot de passe IMAP. Exclure `imap_content` du Recorder pour éviter la journalisation des codes. Le flux réel reste à vérifier sur HAOS.

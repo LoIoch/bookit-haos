@@ -99,7 +99,7 @@ La fenêtre affichée est de 10 minutes avant à 30 minutes après le début du 
 Le mode `gps` reste le défaut. Pour le mode `fixed`, renseigner `fixed_latitude` et `fixed_longitude` en degrés décimaux et laisser `location_entity` vide. La restriction CHU et le périmètre local restent actifs. Les coordonnées fixes ne prouvent pas la présence réelle : ne les utiliser en production que si cette méthode est autorisée et si l'utilisateur est effectivement sur place. Redémarrer après configuration. Le mode `schedule`, `auto_checkin: true` et le code associé à la réservation restent requis pour le planificateur.
 
 
-## Import des codes avec IMAP Home Assistant (0.7.4)
+## Import des codes avec IMAP Home Assistant (0.7.4+, correctif 0.7.5)
 
 1. Dans Gmail, classer les confirmations Bookit dans le libellé `bookit` (les messages peuvent être archivés).
 2. Dans l’intégration IMAP de Home Assistant, surveiller le dossier `bookit` avec la recherche `ALL`. Activer le push. Ne pas inclure le texte intégral ni les en-têtes dans les événements.
@@ -118,7 +118,7 @@ Le mode `gps` reste le défaut. Pour le mode `fixed`, renseigner `fixed_latitude
 {% endif %}
 ```
 
-4. Activer `mail_import_enabled: true` dans la configuration du module puis redémarrer. Le tableau de bord affiche l’état de l’écoute WebSocket et le dernier résultat. Aucun second mot de passe de messagerie.
+4. Activer `mail_import_enabled: true` dans la configuration du module puis redémarrer. Le tableau de bord affiche l’état de l’écoute WebSocket et le dernier résultat. Aucun second mot de passe de messagerie. Le dossier est comparé sans distinction de casse (Bookit, bookit). Le compteur des événements reçus et le motif du dernier rejet facilitent le diagnostic. Facultatif : `mail_entry_id` limite l’écoute à l’identifiant `entry_id` vu dans l’événement ; par défaut aucun filtre supplémentaire.
 5. Lorsque l’écoute est active, transférer à nouveau une confirmation authentique correspondant à une réservation locale future dont le code manque. Le code est enregistré dans le fichier privé existant de la date, sans être ajouté aux rapports. Un code déjà enregistré n’est jamais écrasé par l’import.
 
 L’import reconnaît le dossier exact `bookit`, le sujet de confirmation, l’événement initial et les données `custom` (objet ou JSON). Il exige une réservation confirmée de Santé–CHU, la date et les heures exactes ainsi que la place correspondante. Les deux places historiques connues sont reconnues directement ; pour les autres, un GET public limité de leur page vérifie la place et l’implantation, sinon la saisie manuelle reste disponible. L’import ne crée pas de réservation, n’effectue pas de check-in, ne confirme pas une transaction incertaine et ne lit pas rétroactivement les messages reçus pendant une interruption. Réémettre un mail de confirmation si nécessaire. Pour les réservations manuelles non enregistrées et les annulations, vérifier Bookit manuellement. Le traitement réel des e-mails et des pages de nouvelles places doit encore être validé sur HAOS.

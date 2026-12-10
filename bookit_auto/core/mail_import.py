@@ -37,9 +37,18 @@ def single(value):
     return ' '.join(unescape(value).split())
 
 
+def filter_reason(data, entry_id=''):
+    if not isinstance(data,dict): return 'invalid_event'
+    folder=data.get('folder')
+    if not isinstance(folder,str) or folder.casefold()!='bookit': return 'wrong_folder'
+    if entry_id and data.get('entry_id')!=entry_id: return 'wrong_entry'
+    if data.get('initial') is not True: return 'not_initial'
+    if not isinstance(data.get('subject'),str) or not SUBJECT.fullmatch(data['subject'].strip()): return 'wrong_subject'
+    return None
+
+
 def parse_event(data, today):
-    if not isinstance(data,dict) or data.get('folder')!='bookit' or data.get('initial') is not True: return None
-    if not isinstance(data.get('subject'),str) or not SUBJECT.fullmatch(data['subject'].strip()): return None
+    if filter_reason(data): return None
     custom=data.get('custom')
     if isinstance(custom,str):
         if len(custom)>8192: return None
@@ -125,20 +134,23 @@ def subscribe(ws, token):
 
 
 class Listener:
-    def __init__(self,root,gate):
-        self.root=root; self.gate=gate; self.connection='connecting'; self.last='waiting'
-        self.count=0; self.last_at=None
+    def __init__(self,root,gate,entry_id=''):
+        self.root=root; self.gate=gate; self.entry_id=entry_id; self.connection='connecting'; self.last='waiting'
+        self.count=0; self.received=0; self.last_at=None; self.reason=None
 
     def status(self):
-        return {'mail_connection':self.connection,'mail_result':self.last,'mail_count':self.count,'mail_last_at':self.last_at}
+        return {'mail_connection':self.connection,'mail_result':self.last,'mail_count':self.count,'mail_last_at':self.last_at,'mail_received':self.received,'mail_reason':self.reason}
 
     def handle(self,obj):
         event=obj.get('event')
         if obj.get('type')!='event' or obj.get('id')!=1 or not isinstance(event,dict) or event.get('event_type')!='imap_content': return
+        self.received+=1
         data=event.get('data')
-        if not isinstance(data,dict) or data.get('folder')!='bookit': return
+        self.last_at=datetime.now(TZ).isoformat(timespec='seconds')
+        self.reason=filter_reason(data,self.entry_id)
+        if self.reason: self.last='ignored'; return
         msg=parse_event(data,datetime.now(TZ).date())
-        if msg is None: self.last='ignored'; return
+        if msg is None: self.last='ignored'; self.reason='invalid_confirmation'; return
         # Wait until an in-flight reservation has persisted its confirmation.
         if not self.gate.acquire(timeout=90): self.last='busy'; return
         try: ready=matching(self.root,msg) is not None

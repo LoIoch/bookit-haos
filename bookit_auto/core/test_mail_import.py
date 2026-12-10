@@ -58,3 +58,34 @@ class MailTests(unittest.TestCase):
                 t.now.return_value=datetime(2026,12,10,tzinfo=m.TZ)
                 l.handle({'type':'event','id':1,'event':{'event_type':'imap_content','data':event()}})
             self.assertEqual(l.status()['mail_result'],'imported');self.assertEqual(l.count,1);self.assertNotIn('AB12',str(l.status()))
+
+    def test_actual_folder_and_payload(self):
+        d=event(folder='Bookit',entry_id='TEST_ENTRY',subject='Fw: ULiège Library - Réservation effectuée')
+        d['custom']={'type':'bookit_reservation','code':['ZZ99'],'lieu':['Santé - CHU<https://lib.uliege.be/fr/implantations/sante-chu>, Zone rouge (fenêtres) , Zone rouge ROUGE-060 (Place dans la salle d’étude)'],'horaire':['11:00 - 22:00 lundi 14 décembre 2026']}
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); (root/'bookings').mkdir()
+            (root/'bookings'/'2026-12-14.json').write_text(json.dumps({'date':'2026-12-14','start':'11:00','end':'22:00','seat_id':159821,'lid':878,'state':'confirmed'}))
+            listener=m.Listener(root,threading.Lock(),'TEST_ENTRY')
+            with patch('mail_import.datetime') as t:
+                from datetime import datetime
+                t.now.return_value=datetime(2026,12,10,tzinfo=m.TZ)
+                listener.handle({'type':'event','id':1,'event':{'event_type':'imap_content','data':d}})
+            self.assertEqual(listener.status()['mail_result'],'imported')
+            self.assertEqual(listener.status()['mail_received'],1)
+            self.assertIsNone(listener.status()['mail_reason'])
+            self.assertEqual((root/'checkin_codes'/'2026-12-14.txt').read_text(),'ZZ99')
+            self.assertNotIn('ZZ99',str(listener.status()))
+
+    def test_filter_diagnostics(self):
+        with TemporaryDirectory() as tmp:
+            listener=m.Listener(Path(tmp),threading.Lock(),'TEST_ENTRY')
+            for d,reason in [(event(folder='INBOX'),'wrong_folder'),(event(folder='BOOKIT',entry_id='OTHER'),'wrong_entry'),(event(entry_id='TEST_ENTRY',initial=False),'not_initial'),(event(entry_id='TEST_ENTRY',subject='Annulation'),'wrong_subject'),(event(entry_id='TEST_ENTRY',custom={}),'invalid_confirmation')]:
+                listener.handle({'type':'event','id':1,'event':{'event_type':'imap_content','data':d}})
+                self.assertEqual(listener.status()['mail_reason'],reason)
+                self.assertEqual(listener.status()['mail_result'],'ignored')
+            self.assertEqual(listener.status()['mail_received'],5)
+            self.assertEqual(listener.count,0)
+
+    def test_folder_case_variants(self):
+        for folder in ('bookit','Bookit','BOOKIT'):
+            self.assertIsNotNone(m.parse_event(event(folder=folder),TODAY))

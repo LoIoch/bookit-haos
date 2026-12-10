@@ -1,3 +1,8 @@
+# 0.7.5 — correctif IMAP
+- Dossier Bookit accepté quelle que soit la casse, compteur des événements et motif de rejet sans données sensibles.
+- Filtre facultatif par entry_id de l’intégration IMAP, vide par défaut.
+- Régression testée hors ligne avec la structure réelle reçue, code fictif. Aucun changement de réservation ni de check-in.
+
 # 0.7.4 — import des codes depuis IMAP Home Assistant
 - Écoute WebSocket privée du dossier bookit, reconnexion automatique et indicateurs dans le tableau de bord.
 - Association conservatrice à une réservation CHU confirmée (date, début, fin et place). Aucun écrasement de code existant.

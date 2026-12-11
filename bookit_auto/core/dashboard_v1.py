@@ -37,7 +37,7 @@ def render(store,coord,ident,tab,csrf,notice=''):
     for item in items:parts.append(f'<a class="{"selected" if item["id"]==ident else ""}" href="{e(url(item["id"],tab))}">{e(item["label"])}{" · principal" if item["owner"] else ""}</a>')
     parts.append('</div></aside><main>')
     if notice:parts.append(f'<p class="notice" role="status">{e(notice)}</p>')
-    if raw.get('migration_notice')=='fixed_disabled':parts.append('<p class="notice">Migration : les coordonnées fixes ne confirment pas la présence. Check-in automatique à reconfigurer avec une source GPS réelle. Le planning importé est en pause jusqu’à validation.</p>')
+    if raw.get('migration_notice') in ('fixed_disabled','fixed_review'):parts.append('<p class="notice">Migration : le mode fixe est de nouveau disponible dans Réglages. Vérifiez la source et réactivez explicitement le check-in.</p>')
     elif raw.get('migration_notice')=='review_required':parts.append('<p class="notice">Planning importé en pause. Vérifiez les réglages, puis activez le mode Automatique.</p>')
     if busy:parts.append('<p class="notice">Opération en cours — configuration verrouillée pour ce compte.</p>')
     if tab=='home':
@@ -102,7 +102,8 @@ def render(store,coord,ident,tab,csrf,notice=''):
         parts.append('<article><h2>Ajouter un compte</h2>'+form(csrf,'identity','')+field('label','Nom affiché',extra='required')+field('username','Identifiant ULiège',extra='required')+field('password','Mot de passe','','password','required autocomplete="new-password"')+field('email','Adresse de routage IMAP','','email')+switch('consent_reviewed','Le titulaire a accepté le consentement officiel')+'<button>Ajouter en pause</button></form></article>')
     elif tab=='settings':
         parts.append(header('Réglages','Présence, import centralisé et Home Assistant.'))
-        parts.append('<article><h2>Check-in automatique</h2>'+form(csrf,'presence',ident)+switch('auto_checkin','Activer avec position GPS réelle',raw.get('auto_checkin'))+field('location_entity','Entité device_tracker',raw.get('location_entity',''))+'<p class="muted">Une position récente dans le périmètre de la bibliothèque configurée est nécessaire. Seul le CHU a été étudié dans les captures ; les autres implantations nécessitent une validation sur place. Le check-out reste disponible sur le portail officiel.</p><button>Enregistrer</button></form></article>')
+        source=raw.get('location_mode','gps')
+        parts.append('<article><h2>Check-in automatique</h2>'+form(csrf,'presence',ident)+switch('auto_checkin','Activer le check-in automatique',raw.get('auto_checkin'))+'<label>Source de localisation<select name="location_mode">'+''.join(f'<option value="{m}" {"selected" if source==m else ""}>{n}</option>' for m,n in [('gps','GPS Home Assistant'),('fixed','Coordonnées fixes (CHU)')])+'</select></label>'+field('location_entity','Entité device_tracker (GPS)',raw.get('location_entity',''))+'<div class="fields">'+field('fixed_latitude','Latitude fixe',raw.get('fixed_latitude',0.0),'number','step="any"')+field('fixed_longitude','Longitude fixe',raw.get('fixed_longitude',0.0),'number','step="any"')+'</div><p class="muted">GPS : position récente dans le périmètre réservé. Fixe : aucune mesure de présence ; utiliser uniquement si vous êtes réellement sur place. Le check-out reste sur le portail officiel.</p><button>Enregistrer</button></form></article>')
         parts.append('<article><h2>Implantations et zones GPS</h2><p class="muted">ID de bibliothèque (lid) du site officiel. Ce point définit une zone de contrôle, pas une position déclarée par l’utilisateur.</p>')
         for lid,site in store.catalogue().items():parts.append('<div class="line"><strong>'+e(site['name'])+'</strong><small>lid '+e(lid)+' · rayon '+e(site['radius'])+' m</small></div>')
         parts.append(form(csrf,'library',ident)+field('lid','Identifiant Bookit',extra='required')+field('name','Nom exact dans les e-mails',extra='required')+'<div class="fields">'+field('lat','Latitude du site',kind='number',extra='step="any" required')+field('lon','Longitude du site',kind='number',extra='step="any" required')+field('radius','Rayon (m)',120,'number','min="25" max="500" required')+'</div><button>Ajouter / mettre à jour</button></form></article>')
@@ -161,7 +162,10 @@ def mutate(store,coord,f):
         if not 0<=i<len(jobs):raise ValueError('index')
         jobs.pop(i);raw['scheduled_jobs']=jobs;tab='planning'
     elif action=='presence':
-        raw.update(location_mode='gps',location_entity=f.get('location_entity',''),auto_checkin=f.get('auto_checkin')=='1');raw.pop('migration_notice',None);tab='settings'
+        source=f.get('location_mode','gps')
+        raw.update(location_mode=source,location_entity=f.get('location_entity',''),auto_checkin=f.get('auto_checkin')=='1')
+        if source=='fixed':raw.update(fixed_latitude=float(f['fixed_latitude']),fixed_longitude=float(f['fixed_longitude']))
+        raw.pop('migration_notice',None);tab='settings'
     elif action=='code':
         with coord.lock:
             if ident in coord.active:raise ValueError('account_busy')

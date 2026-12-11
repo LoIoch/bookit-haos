@@ -126,9 +126,8 @@ def run_due(root,entity,now):
     rows=[r for r in booking_history.read(root,since=now.date().isoformat()) if not exists(root/'cancellations'/(r['date']+'.json')) and match(r) and eligibility(r,now)=='awaiting_presence' and stored_state(root,r) is None]
     if len(rows)!=1:return 'no_due_checkin'
     if catalogue is not None:
-        if entity.get('location_mode')!='gps':return 'presence_required'
         site=libraries.location(rows[0],catalogue)
-        status,pos=ha_location.read(entity.get('location_entity',''),now,(site['latitude'],site['longitude']),site['radius'])
+        status,pos=ha_location.read_source(entity,now,(site['latitude'],site['longitude']),site['radius'])
     else:status,pos=ha_location.read_source(entity,now)
     if status not in ('location_ready','location_fixed_ready') or pos is None:return status
     row=rows[0]; current=datetime.now(TZ)

@@ -29,7 +29,6 @@ def validate(raw):
     cfg['skip_dates']=set(dates)
     if cfg['mode']=='schedule' and cfg['offset']==4 and cfg['trigger']<time(21):raise ValueError('before_opening')
     if cfg['mode']=='schedule' and not cfg['username'].strip():raise ValueError('missing_user')
-    if cfg['auto_checkin'] and cfg['location_mode']!='gps':raise ValueError('presence_required')
     return cfg
 
 class Store:
@@ -50,8 +49,8 @@ class Store:
                 raw={**DEFAULT,**(legacy or {})}
                 if legacy and 'weekdays' in legacy and not any(k in legacy for k in configuration.DAY_KEYS):
                     for i,k in enumerate(configuration.DAY_KEYS,1):raw[k]=i in legacy['weekdays']
-                # Preserve all old fields/jobs. No automatic check-in without observed presence.
-                if raw.get('location_mode')=='fixed':raw['auto_checkin']=False;raw['location_mode']='gps';raw['migration_notice']='fixed_disabled'
+                # Preserve the selected source; require explicit reactivation after migration.
+                if raw.get('location_mode')=='fixed':raw['auto_checkin']=False;raw['migration_notice']='fixed_review'
                 # Migration never silently starts an invalid configuration.
                 try:validate(raw)
                 except ValueError:raw['mode']='idle';raw['auto_checkin']=False;raw['migration_notice']='review_required'

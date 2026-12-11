@@ -1,3 +1,7 @@
+# 1.0.0-beta.2
+
+- Rétablissement du mode de check-in historique `fixed` dans les réglages par compte, opt-in. Coordonnées contrôlées dans le périmètre de la réservation ; mode CHU historique. Aucun changement de garde de soumission. Utiliser uniquement en présence effective.
+
 # 1.0.0-beta.1
 
 - Point d'entrée HAOS multi-compte ; exécuteur spawn borné à quatre processus ; priorité locale du compte principal, isolation des répertoires et sessions.

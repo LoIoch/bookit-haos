@@ -17,8 +17,6 @@ def execute(kind,cfg,root,now,opening=None,pending=()):
     if kind=='diagnostic':
         haos.run_once(cfg,root,now,False);return None
     if kind=='checkin':
-        # Never pass a fixed reference to the real presence protocol.
-        if cfg.get('location_mode')!='gps':return 'presence_required'
         return checkin.run_due(root,cfg,now)
     if kind=='mail':return [(ident,mail_v1.reconcile(root,msg,catalogue=cfg['libraries'])) for ident,msg in pending]
     raise ValueError('unknown_operation')

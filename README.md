@@ -1,4 +1,4 @@
-# Bookit Auto ULiège — 1.0.0-beta.1
+# Bookit Auto ULiège — 1.0.0-beta.2
 
 Application locale Home Assistant OS (Ingress), destinée à l'administration de quelques comptes Bookit ULiège, avec l'accord de chacun des titulaires. Version candidate expérimentale : **ne pas activer sans validation sur HAOS**. L'application utilise les opérations autorisées du service, ne réserve qu'un créneau complet effectivement voulu et ne déclare pas de présence fictive.
 
@@ -16,14 +16,14 @@ Application locale Home Assistant OS (Ingress), destinée à l'administration de
 - **Planning** : horaires récurrents (semaine, samedi, dimanche), liste de places ordonnée, tâches ponctuelles, exceptions datées et calendrier de 14 jours. Ignorer une date n'annule pas une réservation déjà confirmée.
 - **Places** : favoris, liens vers les plans officiels du CHU et de Léon Graulich, consultation ponctuelle en lecture seule d'un créneau complet. Les disponibilités sont un instantané, pas une promesse de réservation. Une consultation maximum par minute pour l'installation ; huit places maximum.
 - **Comptes** : ajout et modification, administrateur unique, compte principal prioritaire lors d'un conflit local simultané. Maximum 12 comptes configurés, quatre opérations simultanées maximum. Ne pas utiliser un compte tiers sans consentement. Un identifiant déjà lié à un historique ne peut être remplacé par un autre utilisateur.
-- **Réglages** : présence GPS réelle, catalogue, entrée IMAP et capteurs MQTT facultatifs. Pas de notification par défaut (notifications non implémentées dans cette bêta).
+- **Réglages** : source GPS ou coordonnées fixes (CHU), catalogue, entrée IMAP et capteurs MQTT facultatifs. Pas de notification par défaut (notifications non implémentées dans cette bêta).
 - **Diagnostics** : rapports JSON expurgés et chronométrage. Les rapports historiques restent au format existant.
 
 Le moteur de réservation SSO/HTTP et les verrous durables historiques sont conservés. Une réservation incertaine ne fait jamais l'objet d'une nouvelle soumission automatique. Une annulation reçue par mail est visible mais ne supprime pas le verrou de date. Une opération déjà confirmée chez un ami n'est pas annulée pour favoriser le compte principal. Le planificateur ne bloque pas entre comptes différents, mais le même compte est sérialisé et la concurrence est bornée. Un compte peut manquer la fenêtre d'ouverture lorsque les quatre travailleurs sont occupés ou en conflit.
 
 ## Présence et check-out
 
-Le check-in automatique peut fonctionner sans ouvrir le tableau de bord ni MQTT. Il requiert une position GPS réellement observée, récente, précise, et dans le périmètre de la réservation. Si Home Assistant ne peut pas fournir cette position, l'application ne confirme pas une présence inconnue. Le CHU est le seul site étudié avec les captures existantes ; les autres implantations configurables nécessitent une validation locale. Le mode historique `fixed` n'est pas proposé comme source de présence dans la nouvelle interface ; la migration le désactive. Les liens officiels permettent de confirmer ou libérer la place directement. Aucun POST de check-out ou d'annulation n'est ajouté dans cette bêta : le contrat de réponse métier reste insuffisamment vérifié. Le remplacement de place, le report d'arrivée et les réservations alternées de places ne sont pas exécutés.
+Le check-in automatique peut fonctionner sans ouvrir le tableau de bord ni MQTT. En mode GPS il requiert une position récente, précise et dans le périmètre réservé. Le mode historique `fixed` (CHU) est de nouveau disponible dans Réglages, avec activation explicite et coordonnées configurées. Il ne mesure pas la présence : utiliser uniquement en présence effective. Le CHU est le seul site étudié avec les captures existantes ; les autres implantations nécessitent une validation locale. Les comptes déjà migrés ne sont pas réactivés automatiquement. Les liens officiels permettent de confirmer ou libérer la place directement. Aucun POST de check-out ou d'annulation n'est ajouté dans cette bêta : le contrat de réponse métier reste insuffisamment vérifié. Le remplacement de place, le report d'arrivée et les réservations alternées de places ne sont pas exécutés.
 
 ## E-mails centralisés
 

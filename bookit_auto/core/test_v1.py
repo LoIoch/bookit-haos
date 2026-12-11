@@ -45,7 +45,7 @@ class V1(unittest.TestCase):
     def friend(self,s,seat=159821,**kw):return s.save('','Ami','friend@example.invalid',raw('friend',seat,**kw))
     def test_migration_preserves_existing_guard_and_pauses_fixed(self):
         guard(self.root);s=self.store(raw(location_mode='fixed',auto_checkin=True,fixed_latitude=ha_location.CHU[0],fixed_longitude=ha_location.CHU[1]));a=s.list()[0]
-        self.assertEqual(a['raw']['mode'],'idle');self.assertEqual(a['raw']['previous_mode'],'schedule');self.assertFalse(a['raw']['auto_checkin']);self.assertEqual(a['raw']['migration_notice'],'fixed_disabled');self.assertTrue(exists(self.root/'bookings'/(DAY+'.json')))
+        self.assertEqual(a['raw']['mode'],'idle');self.assertEqual(a['raw']['previous_mode'],'schedule');self.assertFalse(a['raw']['auto_checkin']);self.assertEqual(a['raw']['migration_notice'],'fixed_review');self.assertEqual(a['raw']['location_mode'],'fixed');self.assertTrue(exists(self.root/'bookings'/(DAY+'.json')))
         self.assertEqual(accounts.Store(self.root,raw('different')).list()[0]['raw']['username'],'test')
     def test_encrypted_config_and_unique_login(self):
         s=self.store();self.owner(s);friend=self.friend(s);self.assertNotEqual(s.root_for(friend),s.root_for('owner'))
@@ -54,7 +54,7 @@ class V1(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):s.save('','Duplicate','dup@example.invalid',raw('TEST'))
         with self.assertRaises(ValueError):s.save('owner','Moi','owner@example.invalid',raw('other'))
     def test_invalid_favorites_and_fixed(self):
-        for r in [raw(favorites=['159820']),raw(favorites=['https://example.invalid/seat/1']),raw(location_mode='fixed',auto_checkin=True,fixed_latitude=ha_location.CHU[0],fixed_longitude=ha_location.CHU[1]),raw(trigger='20:00')]:
+        for r in [raw(favorites=['159820']),raw(favorites=['https://example.invalid/seat/1']),raw(location_mode='fixed',auto_checkin=True,fixed_latitude=0.0,fixed_longitude=0.0),raw(trigger='20:00')]:
             with self.assertRaises(ValueError):accounts.validate(r)
     def test_simultaneous_distinct_seats(self):
         s=self.store();self.owner(s);friend=self.friend(s);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
@@ -92,8 +92,29 @@ class V1(unittest.TestCase):
         cat=libraries.validate({'999':{'name':'Fictif','latitude':50.,'longitude':5.,'radius':100}});self.assertIsNotNone(libraries.location({'lid':999},cat))
         p={'entity_id':'device_tracker.test','state':'home','last_updated':NOW.isoformat(),'attributes':{'source_type':'gps','latitude':50.,'longitude':5.,'gps_accuracy':10}}
         self.assertEqual(ha_location.assess(p,'device_tracker.test',NOW,(50.,5.),100)[0],'location_ready');self.assertEqual(ha_location.assess(p,'device_tracker.test',NOW,(51.,5.),100)[0],'location_outside')
-    def test_worker_never_uses_fixed_presence(self):
-        with patch.object(checkin,'run_due') as run:self.assertEqual(coordinator.execute('checkin',{'location_mode':'fixed'},self.root,NOW),'presence_required');run.assert_not_called()
+    def test_worker_fixed_source_dispatch(self):
+        cfg=accounts.validate(raw(location_mode='fixed',auto_checkin=True,fixed_latitude=ha_location.CHU[0],fixed_longitude=ha_location.CHU[1]))
+        with patch.object(checkin,'run_due',return_value='confirmed') as run:
+            self.assertEqual(coordinator.execute('checkin',cfg,self.root,NOW),'confirmed');run.assert_called_once_with(self.root,cfg,NOW)
+    def test_fixed_source_checks_reserved_site(self):
+        cfg=accounts.validate(raw(location_mode='fixed',auto_checkin=True,fixed_latitude=ha_location.CHU[0],fixed_longitude=ha_location.CHU[1]))
+        with patch.object(ha_location,'read') as read:
+            self.assertEqual(ha_location.read_source(cfg,NOW,ha_location.CHU,120)[0],'location_fixed_ready')
+            self.assertEqual(ha_location.read_source(cfg,NOW,(51.,5.),120)[0],'location_outside');read.assert_not_called()
+    def test_fixed_source_ui_saves(self):
+        s=self.store();self.owner(s);c=coordinator.Coordinator(s,FakePool())
+        html=dashboard_v1.render(s,c,'owner','settings','fake');self.assertIn(b'Coordonn',html);self.assertIn(b'fixed_latitude',html)
+        f={'account':'owner','action':'presence','location_mode':'fixed','auto_checkin':'1','fixed_latitude':str(ha_location.CHU[0]),'fixed_longitude':str(ha_location.CHU[1])}
+        self.assertEqual(dashboard_v1.mutate(s,c,f),('owner','settings'));self.assertEqual(s.list()[0]['raw']['location_mode'],'fixed');self.assertTrue(s.list()[0]['raw']['auto_checkin'])
+    def test_fixed_source_scheduler_and_durable_checkin(self):
+        now=datetime.fromisoformat(DAY+'T08:00:00').replace(tzinfo=configuration.TZ)
+        s=self.store();self.owner(s,location_mode='fixed',auto_checkin=True,fixed_latitude=ha_location.CHU[0],fixed_longitude=ha_location.CHU[1]);guard(self.root,state='confirmed')
+        atomic(self.root/'checkin_codes'/(DAY+'.txt'),b'TEST1')
+        pool=FakePool();coordinator.Coordinator(s,pool).tick(now)
+        self.assertEqual(len(pool.calls),1);args=pool.calls[0][0][1:];self.assertEqual(args[0],'checkin')
+        with patch.object(checkin,'datetime') as clock,patch.object(ha_location,'read') as gps,patch.object(checkin,'post_form',return_value=(200,{'isCheckIn':True,'html':'<form id="s-lc-checkout-form"></form>','time':'test'})) as post:
+            clock.now.return_value=now
+            self.assertEqual(coordinator.execute(*args),'confirmed');self.assertEqual(coordinator.execute(*args),'no_due_checkin');post.assert_called_once();gps.assert_not_called()
     def test_mqtt_payloads_no_secrets(self):
         s=self.store();self.owner(s);guard(self.root,state='confirmed');a=s.list()[0];messages=list(mqtt_v1.messages(a,self.root,NOW));self.assertEqual(len(messages),8);self.assertNotIn('dummy-private-password',repr(messages));self.assertNotIn('TEST1',repr(messages))
     def test_ui_never_renders_password(self):

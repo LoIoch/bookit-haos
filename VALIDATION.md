@@ -1,3 +1,7 @@
+## Correctif 1.0.0-beta.2
+
+- Suite locale hors ligne : 144 tests, incluant la sauvegarde UI, le contrôle du périmètre et le déclenchement multi-compte du mode fixe avec soumission simulée unique. Aucun appel de check-in réel. Installation HAOS non vérifiée.
+
 # Validation — 1.0.0-beta.1
 
 ## Résultats réellement obtenus

@@ -65,12 +65,12 @@ class FixedCoordinates:
     longitude: float
 
 
-def read_source(config, now):
+def read_source(config, now, center=CHU, radius=RADIUS):
     """A configured reference is not an observed GPS position."""
     if isinstance(config, str):  # compatibility with the 0.7.2 API
         return read(config, now)
     if config.get('location_mode', 'gps') == 'gps':
-        return read(config.get('location_entity', ''), now)
+        return read(config.get('location_entity', ''), now, center, radius)
     if config.get('location_mode') != 'fixed':
         return 'location_invalid', None
     try:
@@ -78,6 +78,6 @@ def read_source(config, now):
         lon = number(config['fixed_longitude'], -180, 180)
     except (ValueError, KeyError, TypeError):
         return 'location_invalid', None
-    if distance(lat, lon) > RADIUS:
+    if distance(lat, lon, center) > radius:
         return 'location_outside', None
     return 'location_fixed_ready', FixedCoordinates(lat, lon)

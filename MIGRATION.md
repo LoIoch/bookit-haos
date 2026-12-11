@@ -1,9 +1,9 @@
-# Migration 0.8.0 → 1.0.0-beta.1 (expérimentale)
+# Migration 0.8.0 → 1.0.0-beta.2 (expérimentale)
 
 1. Exporter une sauvegarde complète et chiffrée de l'application HAOS, arrêter l'ancienne instance. Noter les opérations incertaines et les réservations actuelles.
 2. Installer la bêta avec le même slug. Ne pas lancer deux instances sur le même compte ou sur le même volume.
 3. Au premier lancement, `/data/bookit/accounts.sqlite3` et `accounts.key` sont créés. Le compte principal réutilise le même dossier historique. Les réglages de Supervisor sont importés une seule fois ; les modifications ultérieures dans les options HAOS ne modifient pas la configuration graphique.
-4. Le planning importé est **en pause**. Vérifier les horaires, consentements, places et identifiants avant activation. Si le mode `fixed` était utilisé, son automatisation de check-in est désactivée : fournir une source de présence réelle ou utiliser le portail officiel à l'arrivée. Aucun faux check-in n'est généré.
+4. Le planning importé est **en pause**. Vérifier les horaires, consentements, places et identifiants avant activation. Si le mode `fixed` était utilisé, réactiver explicitement le check-in dans Réglages après vérification des coordonnées (CHU). En venant de beta.1, sélectionner de nouveau le mode fixe ; les coordonnées importées restent enregistrées. Utiliser uniquement en présence effective.
 5. Vérifier l'import IMAP : l'ancienne entrée est reprise si elle était configurée explicitement. L'ancien format n'est accepté que pour un seul compte et une entrée historiquement dédiée, avec expéditeur officiel. En multi-compte, configurer les alias et le nouveau template. Après modification de l'entrée IMAP, redémarrer. Les notifications ne sont pas activées ; MQTT est opt-in.
 6. Activer progressivement les comptes après tests, éviter les horaires de réservation déjà proches.
 

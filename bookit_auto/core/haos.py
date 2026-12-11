@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.3'
+VERSION = '1.0.0-beta.4'
 import report_web
 import scheduling, job_plan, booking_history
 from persistence import atomic, claim, exists, ensure_directory

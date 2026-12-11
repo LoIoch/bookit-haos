@@ -17,7 +17,7 @@ DEFAULT={'mode':'idle','username':'','password':'','seat_url':'159820','trigger'
          'mail_import_enabled':False,'mail_entry_id':'',**{d:False for d in configuration.DAY_KEYS}}
 
 def validate(raw):
-    cfg=configuration.options(raw)
+    cfg=configuration.options(raw,library_fixed=True)
     if cfg['mode']!='idle' and not cfg['consent']:raise ValueError('consent_required')
     seats=raw.get('favorites',[])
     if not isinstance(seats,list) or len(seats)>7:raise ValueError('invalid_favorites')
@@ -107,11 +107,16 @@ class Store:
             return True
     def pending(self,account):
         with self.connect() as c:
-            rows=c.execute("SELECT id,payload FROM inbox WHERE account=? AND state='pending' ORDER BY received,id LIMIT 10",(account,)).fetchall()
+            rows=c.execute("SELECT id,payload FROM inbox WHERE account IS ? AND state='pending' ORDER BY received,id LIMIT 10",(account,)).fetchall()
         return [(r['id'],self.decrypt(r['payload'])) for r in rows]
     def unresolved(self,account):
-        with self.connect() as c:rows=c.execute("SELECT payload FROM inbox WHERE account=? AND state IN ('pending','review')",(account,)).fetchall()
+        with self.connect() as c:rows=c.execute("SELECT payload FROM inbox WHERE account IS ? AND state IN ('pending','review')",(account,)).fetchall()
         return [self.decrypt(r['payload']) for r in rows]
+    def assign_mail(self,ident,account):
+        with self.connect() as c:
+            return c.execute("UPDATE inbox SET account=? WHERE id=? AND account IS NULL AND state='pending'",(account,ident)).rowcount==1
+    def unassigned_counts(self):
+        with self.connect() as c:return dict(c.execute('SELECT state,count(*) FROM inbox WHERE account IS NULL GROUP BY state').fetchall())
     def finish_mail(self,ident,state):
         with self.connect() as c:c.execute("UPDATE inbox SET state=?,received=STRFTIME('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(state,ident))
     def counts(self,account=None):

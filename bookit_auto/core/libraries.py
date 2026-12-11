@@ -16,5 +16,5 @@ def validate(rows):
 
 def location(row,catalogue):
     lid=row.get('lid')
-    if lid is None and row.get('seat_id')==159820:lid=878
+    if lid is None and row.get('seat_id') in (159820,159821):lid=878
     return catalogue.get(str(lid))

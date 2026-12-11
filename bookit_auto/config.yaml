@@ -1,5 +1,5 @@
 name: "Bookit Auto ULiège"
-version: "1.0.0-beta.3"
+version: "1.0.0-beta.4"
 slug: "bookit_auto"
 description: "Réservations ULiège multi-compte, administration locale. Version bêta."
 arch:
@@ -15,68 +15,5 @@ ingress: true
 ingress_port: 8099
 panel_title: "Bookit Auto"
 panel_icon: mdi:book-clock-outline
-options:
-  username: ""
-  password: ""
-  mode: idle
-  seat_url: "https://bookit.lib.uliege.be/seat/159820"
-  trigger: "21:00"
-  booking_days_ahead: 4
-  monday: false
-  tuesday: false
-  wednesday: false
-  thursday: false
-  friday: false
-  saturday: false
-  sunday: false
-  start: ""
-  end: ""
-  saturday_start: "09:00"
-  saturday_end: "18:00"
-  sunday_start: "09:00"
-  sunday_end: "18:00"
-  consent_reviewed: false
-  log_retention: 100
-  scheduled_jobs: []
-  mail_import_enabled: false
-  mail_entry_id: ""
-  auto_checkin: false
-  location_entity: ""
-  location_mode: gps
-  fixed_latitude: 0.0
-  fixed_longitude: 0.0
-schema:
-  username: str
-  password: password
-  mode: list(idle|diagnostic|schedule)
-  seat_url: str
-  trigger: str
-  booking_days_ahead: int(1,4)
-  monday: bool
-  tuesday: bool
-  wednesday: bool
-  thursday: bool
-  friday: bool
-  saturday: bool
-  sunday: bool
-  start: str
-  end: str
-  saturday_start: str
-  saturday_end: str
-  sunday_start: str
-  sunday_end: str
-  consent_reviewed: bool
-  log_retention: int(10,365)
-  mail_import_enabled: bool
-  mail_entry_id: str
-  auto_checkin: bool
-  location_entity: str
-  location_mode: list(gps|fixed)
-  fixed_latitude: float
-  fixed_longitude: float
-  scheduled_jobs:
-    - at: str
-      date: str
-      start: str
-      end: str
-      seats: str
+options: {}
+schema: {}

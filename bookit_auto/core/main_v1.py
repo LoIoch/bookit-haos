@@ -15,6 +15,7 @@ def main():
         store=accounts.Store(root,legacy);coord=coordinator.Coordinator(store)
         coord.mail_listener=mail_v1.Listener(store)
         coord.mail_listener.start()
+        coord.mail_listener.start_router(coord.stop)
         coord.start();mqtt_v1.start(store,coord.stop)
         def stop(*_):raise KeyboardInterrupt
         signal.signal(signal.SIGTERM,stop)

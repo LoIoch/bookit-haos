@@ -118,6 +118,10 @@ class Coordinator:
                 if pending and mono-self.last_mail.get(ident,-1000)>=30:
                     self.last_mail[ident]=mono;self.launch(ident,'mail',cfg,now,pending=pending[:3]);continue
                 if cfg['auto_checkin'] and any(msg['kind']!='confirmation' and msg['day']==now.date().isoformat() for msg in self.store.unresolved(ident)):continue
+                if cfg['auto_checkin']:
+                    # Do not check in while an anonymous cancellation for this exact interval is unresolved.
+                    intervals={(r['date'],r['start'],r['end']) for r in booking_history.read(root,since=now.date().isoformat())}
+                    if any(m['kind']!='confirmation' and (m['day'],m['start'],m['end']) in intervals for m in self.store.unresolved(None)):continue
                 if cfg['mode']=='schedule' and cfg['auto_checkin'] and mono-self.last_check.get(ident,-1000)>=30:
                     self.last_check[ident]=mono
                     due=any(libraries.location(r,catalogue) is not None and checkin.eligibility(r,now)=='awaiting_presence' and checkin.stored_state(root,r) is None and not exists(root/'cancellations'/(r['date']+'.json')) for r in booking_history.read(root,since=now.date().isoformat()))

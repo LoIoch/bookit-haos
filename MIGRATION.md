@@ -1,10 +1,12 @@
-# Migration 0.8.0 → 1.0.0-beta.3 (expérimentale)
+# Migration 0.8.0 → 1.0.0-beta.4 (expérimentale)
+
+**Depuis 0.x :** installer et démarrer d’abord beta.1–beta.3 pour importer les options historiques dans SQLite. Beta.4 retire ces options de la configuration Supervisor. Depuis une bêta déjà démarrée, la base et les codes restent inchangés.
 
 1. Exporter une sauvegarde complète et chiffrée de l'application HAOS, arrêter l'ancienne instance. Noter les opérations incertaines et les réservations actuelles.
 2. Installer la bêta avec le même slug. Ne pas lancer deux instances sur le même compte ou sur le même volume.
 3. Au premier lancement, `/data/bookit/accounts.sqlite3` et `accounts.key` sont créés. Le compte principal réutilise le même dossier historique. Les réglages de Supervisor sont importés une seule fois ; les modifications ultérieures dans les options HAOS ne modifient pas la configuration graphique.
-4. Le planning importé est **en pause**. Vérifier les horaires, consentements, places et identifiants avant activation. Si le mode `fixed` était utilisé, réactiver explicitement le check-in dans Réglages après vérification des coordonnées (CHU). En venant de beta.1, sélectionner de nouveau le mode fixe ; les coordonnées importées restent enregistrées. Utiliser uniquement en présence effective.
-5. Vérifier l'import IMAP dans Réglages : en mono-compte, l'ancien template et l'expéditeur officiel fonctionnent sans identifiant d'intégration. L'identifiant reste un filtre facultatif. En multi-compte, l'identifiant, les alias et le nouveau template sont obligatoires. Les réglages IMAP prennent effet sans redémarrage. Les notifications ne sont pas activées ; MQTT est opt-in.
+4. Le planning importé est **en pause**. Vérifier les horaires, consentements, places et identifiants avant activation. Si le mode `fixed` était utilisé, réactiver explicitement le check-in dans Réglages après vérification des coordonnées (CHU). En venant de beta.1, sélectionner de nouveau le mode fixe ; les coordonnées sont désormais celles de l’implantation réservée dans le catalogue. Les anciennes coordonnées par compte restent stockées mais ne sont plus utilisées. Utiliser uniquement en présence effective.
+5. Vérifier l'import IMAP dans Réglages : l'ancien template CHU reste compatible en mono et multi-compte. L'identifiant et les alias sont facultatifs. Activer les transferts seulement pour un dossier bookit de confiance. Le nouveau template sans alias permet aussi les annulations. Les réglages IMAP prennent effet sans redémarrage. Les notifications ne sont pas activées ; MQTT est opt-in.
 6. Activer progressivement les comptes après tests, éviter les horaires de réservation déjà proches.
 
 ## Retour arrière

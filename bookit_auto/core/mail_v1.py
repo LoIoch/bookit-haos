@@ -1,7 +1,7 @@
 """Central mailbox routing and durable confirmation/cancellation reconciliation.
-The mailbox alias must be assigned by trusted HA mailbox rules, not by arbitrary body text.
+Route by exact local reservation, without relying on mail account aliases.
 """
-import json, re, sqlite3
+import json, re, sqlite3, threading
 from email.utils import parseaddr
 from datetime import datetime,date,time
 from html import unescape
@@ -13,7 +13,7 @@ SUBJECTS={'réservation effectuée':'confirmation','réservation annulée':'no_s
 HOURS=re.compile(r'(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})\s+(?:(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+)?(\d{1,2})\s+([a-zéûôîàè]+)\s+(\d{4})',re.I)
 
 def parse(data,entry):
-    if not isinstance(data,dict) or not entry or data.get('entry_id')!=entry or data.get('initial') is not True:raise ValueError('untrusted_event')
+    if not isinstance(data,dict) or (entry and data.get('entry_id')!=entry) or data.get('initial') is not True:raise ValueError('untrusted_event')
     if str(data.get('folder','')).casefold()!='bookit':raise ValueError('wrong_folder')
     subject=re.sub(r'^(?:(?:FW|FWD|TR)\s*:\s*)+','',str(data.get('subject','')),flags=re.I).casefold()
     match=re.fullmatch(r'uliège library\s*[-–]\s*(.+)',subject)
@@ -23,7 +23,7 @@ def parse(data,entry):
         if len(custom)>16000:raise ValueError('size')
         custom=json.loads(custom)
     if not isinstance(custom,dict):raise ValueError('custom')
-    account=mail_import.single(custom.get('account')).casefold()
+    account=mail_import.single(custom['account']).casefold() if custom.get('account') else ''
     library=mail_import.single(custom.get('library'))
     label=mail_import.single(custom.get('place'))
     if not mail_import.LABEL.fullmatch(label):raise ValueError('label')
@@ -38,7 +38,20 @@ def parse(data,entry):
 class Listener(mail_import.Listener):
     def __init__(self,store,entry=None):
         super().__init__(store.root,None,entry or '');self.store_db=store;self.live_config=entry is None
-    def process_pending(self):pass # durable inbox is drained by the account coordinator
+    def process_pending(self):pass # common inbox is routed by a separate thread
+    def route_pending(self):
+        if self.live_config and not self.store_db.imap_enabled():return
+        for mid,msg in self.store_db.pending(None)[:3]:
+            account,state=match_account(self.store_db,msg)
+            if account:self.store_db.assign_mail(mid,account)
+            else:self.store_db.finish_mail(mid,state)
+    def start_router(self,stop):
+        def run():
+            while not stop.is_set():
+                try:self.route_pending()
+                except (ValueError,TypeError,KeyError,OverflowError,OSError,sqlite3.Error):self.reason='local_error'
+                stop.wait(10)
+        threading.Thread(target=run,name='bookit-mail-router',daemon=True).start()
     def handle(self,obj):
         event=obj.get('event')
         if obj.get('type')!='event' or obj.get('id')!=1 or not isinstance(event,dict) or event.get('event_type')!='imap_content':return
@@ -47,22 +60,24 @@ class Listener(mail_import.Listener):
             data=event.get('data');rows=self.store_db.list()
             entry=self.store_db.setting('imap_entry') if self.live_config else self.entry_id
             if self.live_config and not self.store_db.imap_enabled():raise ValueError('disabled')
-            if len(rows)>1 and not entry:raise ValueError('entry_required_multi')
             if not isinstance(data,dict):raise ValueError('invalid_event')
             if entry and data.get('entry_id')!=entry:raise ValueError('wrong_entry')
+            sender=parseaddr(str(data.get('sender','')))[1].casefold()
+            trusted=sender=='alerts@mail.libcal.com' or self.store_db.setting('imap_forwarded')=='on'
             try:
                 email,payload=parse(data,entry)
-                account=next((a['id'] for a in rows if a['email']==email),None)
             except ValueError:
-                # Legacy direct confirmations: optional entry filter for owner only.
-                if len(rows)!=1:raise ValueError('invalid_multi_message')
                 reason=mail_import.filter_reason(data,entry)
                 if reason:raise ValueError(reason)
-                if parseaddr(str(data.get('sender','')))[1].casefold()!='alerts@mail.libcal.com':raise ValueError('wrong_sender')
+                if not trusted:raise ValueError('wrong_sender')
                 old=mail_import.parse_event(data,datetime.now(mail_import.TZ).date())
                 if old is None:raise ValueError('invalid_confirmation')
-                account='owner';payload={**asdict(old),'kind':'confirmation','library':'Santé – CHU'}
-            if account is None:raise ValueError('unmapped_account')
+                payload={**asdict(old),'kind':'confirmation','library':'Santé – CHU'}
+            else:
+                # Backward compatibility: a previously configured entry and alias is trusted,
+                # but the alias is never used to choose the account.
+                if not trusted and not (entry and email and any(a['email']==email for a in rows)):raise ValueError('wrong_sender')
+            account='owner' if len(rows)==1 else None
             if self.store_db.enqueue(account,payload):self.count+=1;self.last='queued'
             else:self.last='duplicate'
         except (ValueError,TypeError,KeyError,OverflowError,OSError,sqlite3.Error) as exc:
@@ -72,6 +87,28 @@ class Listener(mail_import.Listener):
 
 
 def normalized(s):return ' '.join(s.casefold().replace('–','-').split())
+
+def match_account(store,msg,resolve=None,today=None):
+    """Only a unique exact reservation may receive an unassigned message."""
+    today=today or datetime.now(mail_import.TZ).date().isoformat()
+    catalogue=store.catalogue();matches=[];unknown=False;labels={}
+    for a in store.list():
+        ident=a['id'];root=store.root_for(ident);history=booking_history.read(root)
+        if msg['day'] in booking_history.invalid_guards(root,history):unknown=True
+        for row in history:
+            if (row['date'],row['start'],row['end'])!=(msg['day'],msg['start'],msg['end']):continue
+            site=libraries.location(row,catalogue)
+            if site is None:unknown=True;continue
+            if normalized(site['name'])!=normalized(msg['library']):continue
+            lid=row.get('lid') or (878 if row['seat_id'] in mail_import.KNOWN else None)
+            key=(row['seat_id'],lid)
+            if key not in labels:labels[key]=(resolve or public_label)(*key)
+            label=labels[key]
+            if label is None:unknown=True
+            elif label==msg['label']:matches.append(ident)
+    if len(matches)>1:return None,'review'
+    if len(matches)==1 and not unknown:return matches[0],'pending'
+    return None,'review' if msg['day']<today else 'pending'
 
 def reconcile(root,msg,resolve=None,catalogue=None):
     # Never infer a different seat/account or erase a submission guard.

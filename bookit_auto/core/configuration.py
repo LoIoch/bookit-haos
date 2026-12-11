@@ -12,7 +12,7 @@ def hm(s):
         raise ValueError('invalid_time')
     return time.fromisoformat(s)
 
-def options(raw):
+def options(raw, *, library_fixed=False):
     if not isinstance(raw,dict):raise ValueError('invalid_options')
     mode=raw.get('mode','idle')
     if mode not in ('idle','diagnostic','schedule'):raise ValueError('invalid_mode')
@@ -59,7 +59,7 @@ def options(raw):
         raise ValueError('invalid_location_configuration')
     fixed_latitude=ha_location.number(raw.get('fixed_latitude',0.0),-90,90)
     fixed_longitude=ha_location.number(raw.get('fixed_longitude',0.0),-180,180)
-    if location_mode=='fixed' and auto and ha_location.distance(fixed_latitude,fixed_longitude)>ha_location.RADIUS:
+    if location_mode=='fixed' and auto and not library_fixed and ha_location.distance(fixed_latitude,fixed_longitude)>ha_location.RADIUS:
         raise ValueError('invalid_location_configuration')
     return dict(mail_import_enabled=mail_enabled,mail_entry_id=mail_entry,auto_checkin=auto,location_entity=entity,location_mode=location_mode,fixed_latitude=fixed_latitude,fixed_longitude=fixed_longitude,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs)
 

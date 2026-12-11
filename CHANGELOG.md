@@ -1,3 +1,8 @@
+# 1.0.0-beta.4
+
+- IMAP centralisé sans alias ni identifiant obligatoire : attribution par date, bibliothèque, place et heures exactes. File commune persistante, ambiguïtés isolées, transferts autorisables pour un dossier dédié.
+- Options HAOS obsolètes retirées ; configuration uniquement via Ingress. Mise à niveau depuis une bêta déjà migrée. En mode fixe, coordonnées sélectionnées par lid de la réservation ; aucun check-in pour un site inconnu.
+
 # 1.0.0-beta.3
 
 - Codes visibles dans Accueil et Planning ; effacement explicite. Diagnostics IMAP, compatibilité mono-compte sans identifiant et configuration IMAP à chaud. Identifiant obligatoire pour le routage multi-compte.

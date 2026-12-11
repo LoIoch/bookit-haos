@@ -54,7 +54,7 @@ class V1(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):s.save('','Duplicate','dup@example.invalid',raw('TEST'))
         with self.assertRaises(ValueError):s.save('owner','Moi','owner@example.invalid',raw('other'))
     def test_invalid_favorites_and_fixed(self):
-        for r in [raw(favorites=['159820']),raw(favorites=['https://example.invalid/seat/1']),raw(location_mode='fixed',auto_checkin=True,fixed_latitude=0.0,fixed_longitude=0.0),raw(trigger='20:00')]:
+        for r in [raw(favorites=['159820']),raw(favorites=['https://example.invalid/seat/1']),raw(trigger='20:00')]:
             with self.assertRaises(ValueError):accounts.validate(r)
     def test_simultaneous_distinct_seats(self):
         s=self.store();self.owner(s);friend=self.friend(s);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
@@ -75,7 +75,8 @@ class V1(unittest.TestCase):
         s=self.store();self.owner(s);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW);pool.calls[0][1].set_exception(RuntimeError());c.tick(NOW);self.assertEqual(len(pool.calls),1)
     def test_mail_routing_and_dedupe_persistent(self):
         s=self.store();self.owner(s);friend=self.friend(s);l=mail_v1.Listener(s,'test-entry');obj=event('friend@example.invalid');l.handle(obj);l.handle(obj)
-        l.handle(event('unknown@example.invalid'));s2=accounts.Store(self.root)
+        l.handle(event('unknown@example.invalid'));s2=accounts.Store(self.root);guard(s2.root_for(friend),state='confirmed')
+        self.assertEqual(len(s2.pending(None)),1);mail_v1.Listener(s2,'test-entry').route_pending()
         self.assertEqual(s2.pending('owner'),[]);self.assertEqual(len(s2.pending(friend)),1);self.assertEqual(s2.pending(friend)[0][1]['code'],'TEST1')
     def test_mail_wrong_entry_rejected(self):
         s=self.store();self.owner(s);l=mail_v1.Listener(s,'wrong');l.handle(event());self.assertEqual(s.counts(),{})
@@ -88,7 +89,24 @@ class V1(unittest.TestCase):
             self.assertEqual(s.pending('owner')[0][1]['code'],'TEST1')
             s.set_setting('imap_entry','other');l.handle(obj);self.assertEqual(l.reason,'wrong_entry')
             s.set_setting('imap_entry','');d['sender']='other@example.invalid';l.handle(obj);self.assertEqual(l.reason,'wrong_sender')
-            d['sender']='alerts@mail.libcal.com';self.friend(s);l.handle(obj);self.assertEqual(l.reason,'entry_required_multi')
+            d['sender']='alerts@mail.libcal.com';self.friend(s);l.handle(obj);self.assertEqual(l.last,'queued');self.assertEqual(len(s.pending(None)),1)
+    def test_anonymous_forward_waits_then_routes_exact_seat(self):
+        s=self.store();self.owner(s);friend=self.friend(s);s.set_setting('imap_enabled','on');s.set_setting('imap_forwarded','on');l=mail_v1.Listener(s)
+        obj=event(place='ROUGE-060');d=obj['event']['data'];d.pop('entry_id');d['sender']='friend@example.invalid';custom=json.loads(d['custom']);custom.pop('account');d['custom']=custom
+        l.handle(obj);l.handle(obj);self.assertEqual(l.last,'duplicate');self.assertEqual(len(s.pending(None)),1)
+        guard(self.root,state='confirmed');l.route_pending();self.assertEqual(len(s.pending(None)),1)
+        guard(s.root_for(friend),seat=159821,state='confirmed');l.route_pending();self.assertEqual(s.pending(None),[]);self.assertEqual(s.pending('owner'),[])
+        mid,msg=s.pending(friend)[0];self.assertEqual(mail_v1.reconcile(s.root_for(friend),msg),'applied');self.assertEqual(haos.booking_history.read_code(s.root_for(friend),DAY),'TEST1')
+    def test_anonymous_ambiguous_never_assigned(self):
+        s=self.store();self.owner(s);friend=self.friend(s);guard(self.root,state='confirmed');guard(s.root_for(friend),state='confirmed')
+        s.enqueue(None,payload());mail_v1.Listener(s,'test-entry').route_pending();self.assertEqual(s.unassigned_counts(),{'review':1});self.assertEqual(s.pending('owner'),[]);self.assertEqual(s.pending(friend),[])
+    def test_anonymous_unknown_metadata_defers(self):
+        s=self.store();self.owner(s);friend=self.friend(s);guard(self.root,state='confirmed');guard(s.root_for(friend),seat=159999,state='confirmed')
+        self.assertEqual(mail_v1.match_account(s,payload(),resolve=lambda seat,lid:'ROUGE-059' if seat==159820 else None,today=DAY),(None,'pending'))
+    def test_forward_requires_trusted_folder_opt_in(self):
+        s=self.store();self.owner(s);self.friend(s);s.set_setting('imap_enabled','on');l=mail_v1.Listener(s)
+        obj=event();d=obj['event']['data'];d['sender']='friend@example.invalid';d.pop('entry_id');l.handle(obj);self.assertEqual(l.reason,'wrong_sender')
+        s.set_setting('imap_forwarded','on');d['folder']='INBOX';l.handle(obj);self.assertEqual(l.reason,'wrong_folder');self.assertEqual(s.pending(None),[])
     def test_code_ui_preserves_and_explicitly_deletes(self):
         s=self.store();self.owner(s);guard(self.root,state='confirmed');atomic(self.root/'checkin_codes'/(DAY+'.txt'),b'TEST1');c=coordinator.Coordinator(s,FakePool())
         for tab in ('home','planning'):self.assertIn(b'TEST1',dashboard_v1.render(s,c,'owner',tab,'fake'))
@@ -123,8 +141,8 @@ class V1(unittest.TestCase):
             self.assertEqual(ha_location.read_source(cfg,NOW,(51.,5.),120)[0],'location_outside');read.assert_not_called()
     def test_fixed_source_ui_saves(self):
         s=self.store();self.owner(s);c=coordinator.Coordinator(s,FakePool())
-        html=dashboard_v1.render(s,c,'owner','settings','fake');self.assertIn(b'Coordonn',html);self.assertIn(b'fixed_latitude',html)
-        f={'account':'owner','action':'presence','location_mode':'fixed','auto_checkin':'1','fixed_latitude':str(ha_location.CHU[0]),'fixed_longitude':str(ha_location.CHU[1])}
+        html=dashboard_v1.render(s,c,'owner','settings','fake');self.assertIn(b'Coordonn',html);self.assertNotIn(b'fixed_latitude',html)
+        f={'account':'owner','action':'presence','location_mode':'fixed','auto_checkin':'1'}
         self.assertEqual(dashboard_v1.mutate(s,c,f),('owner','settings'));self.assertEqual(s.list()[0]['raw']['location_mode'],'fixed');self.assertTrue(s.list()[0]['raw']['auto_checkin'])
     def test_fixed_source_scheduler_and_durable_checkin(self):
         now=datetime.fromisoformat(DAY+'T08:00:00').replace(tzinfo=configuration.TZ)
@@ -135,6 +153,20 @@ class V1(unittest.TestCase):
         with patch.object(checkin,'datetime') as clock,patch.object(ha_location,'read') as gps,patch.object(checkin,'post_form',return_value=(200,{'isCheckIn':True,'html':'<form id="s-lc-checkout-form"></form>','time':'test'})) as post:
             clock.now.return_value=now
             self.assertEqual(coordinator.execute(*args),'confirmed');self.assertEqual(coordinator.execute(*args),'no_due_checkin');post.assert_called_once();gps.assert_not_called()
+    def test_fixed_source_uses_reserved_library_not_account_coordinates(self):
+        now=datetime.fromisoformat(DAY+'T08:00:00').replace(tzinfo=configuration.TZ)
+        s=self.store();self.owner(s,location_mode='fixed',auto_checkin=True)
+        cat=libraries.validate({'999':{'name':'Fictif','latitude':50.,'longitude':5.,'radius':100}})
+        cfg=accounts.validate(s.list()[0]['raw']);cfg['libraries']=cat
+        guard(self.root,state='confirmed',seat=159999,lid=999);atomic(self.root/'checkin_codes'/(DAY+'.txt'),b'TEST1')
+        with patch.object(checkin,'datetime') as clock,patch.object(ha_location,'read') as gps,patch.object(checkin,'post_form',return_value=(200,{'isCheckIn':True,'html':'<form id="s-lc-checkout-form"></form>','time':'test'})) as post:
+            clock.now.return_value=now
+            self.assertEqual(checkin.run_due(self.root,{**cfg,'libraries':{}},now),'no_due_checkin');post.assert_not_called()
+            self.assertEqual(checkin.run_due(self.root,cfg,now),'confirmed');self.assertEqual(post.call_args.args[2:4],(50.,5.));gps.assert_not_called()
+    def test_existing_database_survives_empty_supervisor_options(self):
+        s=self.store();self.owner(s);guard(self.root,state='confirmed');atomic(self.root/'checkin_codes'/(DAY+'.txt'),b'TEST1')
+        s2=accounts.Store(self.root,{})
+        self.assertEqual(s2.list()[0]['raw']['username'],'test');self.assertEqual(haos.booking_history.read_code(self.root,DAY),'TEST1')
     def test_mqtt_payloads_no_secrets(self):
         s=self.store();self.owner(s);guard(self.root,state='confirmed');a=s.list()[0];messages=list(mqtt_v1.messages(a,self.root,NOW));self.assertEqual(len(messages),8);self.assertNotIn('dummy-private-password',repr(messages));self.assertNotIn('TEST1',repr(messages))
     def test_ui_never_renders_password(self):

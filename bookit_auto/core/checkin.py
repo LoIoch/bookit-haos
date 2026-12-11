@@ -115,8 +115,9 @@ def known_chu(row):
     return row.get('lid')==CHU_LID or (row.get('lid') is None and row.get('seat_id')==159820)
 
 def run_due(root,entity,now):
-    """One actual submission for a confirmed CHU reservation and a validated configured location source.
-    No retries on ambiguous or negative responses. Other locations remain manual.
+    """One actual submission for a confirmed reservation at a configured library.
+    Fixed mode uses the reserved library reference; it does not observe presence.
+    No retries on ambiguous or negative responses; unknown libraries remain manual.
     """
     catalogue=entity.get('libraries') if isinstance(entity,dict) else None
     if catalogue is not None:
@@ -127,7 +128,9 @@ def run_due(root,entity,now):
     if len(rows)!=1:return 'no_due_checkin'
     if catalogue is not None:
         site=libraries.location(rows[0],catalogue)
-        status,pos=ha_location.read_source(entity,now,(site['latitude'],site['longitude']),site['radius'])
+        center=(site['latitude'],site['longitude'])
+        source={**entity,'fixed_latitude':center[0],'fixed_longitude':center[1]} if entity.get('location_mode')=='fixed' else entity
+        status,pos=ha_location.read_source(source,now,center,site['radius'])
     else:status,pos=ha_location.read_source(entity,now)
     if status not in ('location_ready','location_fixed_ready') or pos is None:return status
     row=rows[0]; current=datetime.now(TZ)

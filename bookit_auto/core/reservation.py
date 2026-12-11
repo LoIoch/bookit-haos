@@ -1,5 +1,6 @@
 """Explicitly confirmed single personal booking; no automatic checkout retries."""
-import json, os, secrets
+import json
+from persistence import atomic, claim
 import requests
 from bs4 import BeautifulSoup
 import app, engine
@@ -13,15 +14,9 @@ def submit_once(session, day, start, end, data, events, ask=input, directory=Non
     if ask('Tape RESERVER uniquement si tu as besoin de ce créneau : ').strip()!='RESERVER':
         events.append({'test':'booking_confirmation','result':'cancelled'});return
     if directory is None:raise ValueError('persistent_guard_directory_required')
-    directory.mkdir(parents=True,exist_ok=True)
     guard=directory/(day.isoformat()+'.json')
     record={'date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':app.IDS['seat_id'],'lid':app.IDS.get('lid'),'state':'submitted_or_unknown'}
-    try:
-        with guard.open('x',encoding='utf-8') as f:json.dump(record,f);f.flush();os.fsync(f.fileno())
-        fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
-        try:os.fsync(fd)
-        finally:os.close(fd)
-    except FileExistsError:
+    if not claim(guard, json.dumps(record).encode()):
         events.append({'test':'booking_confirmation','result':'duplicate_guard'});print('Une soumission existe déjà pour cette date. Vérifie Bookit.');return
     events.append({'test':'booking_confirmation','result':'sending_once',**{k:v for k,v in record.items() if k!='state'}})
     try:
@@ -34,12 +29,5 @@ def submit_once(session, day, start, end, data, events, ask=input, directory=Non
     if not ok:
         events.append({'test':'booking_result','result':'unknown','status':r.status_code});print('Confirmation non reconnue : vérifie Bookit. Ne relance pas.');return
     record['state']='confirmed'
-    tmp=guard.with_name(guard.name+'.'+secrets.token_hex(8)+'.tmp')
-    try:
-        with tmp.open('x',encoding='utf-8') as f:json.dump(record,f);f.flush();os.fsync(f.fileno())
-        os.replace(tmp,guard)
-        fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
-        try:os.fsync(fd)
-        finally:os.close(fd)
-    finally:tmp.unlink(missing_ok=True)
+    atomic(guard, json.dumps(record).encode())
     events.append({'test':'booking_result','result':'confirmed','status':r.status_code});print('Réservation confirmée par le serveur. Vérifie aussi ton compte Bookit.')

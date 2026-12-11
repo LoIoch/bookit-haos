@@ -1,0 +1,209 @@
+"""Server-rendered admin UI, scoped to Supervisor Ingress. No public port or frontend secrets."""
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from urllib.parse import urlsplit,parse_qs,urlencode
+from html import escape
+from datetime import datetime,date,timedelta
+from pathlib import Path
+import hmac,secrets,sqlite3,json,re
+import accounts,haos,booking_history,checkin,report_web,configuration,libraries,mail_import
+from persistence import exists
+
+CSS=Path(__file__).with_name('dashboard_v1.css').read_text()
+DAYS=('Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi','Dimanche')
+
+def e(v):return escape(str(v if v is not None else ''),quote=True)
+def seat_label(r):return mail_import.KNOWN.get(r['seat_id'],str(r['seat_id'])) if r.get('lid') in (None,878) else str(r['seat_id'])
+def short_day(s):
+    try:return date.fromisoformat(s).strftime('%d/%m/%Y')
+    except (ValueError,TypeError):return s
+def field(name,label,value='',kind='text',extra=''):
+    return f'<label>{e(label)}<input name="{name}" type="{kind}" value="{e(value)}" {extra}></label>'
+def switch(name,label,checked=False):return f'<label class="check"><input type="checkbox" name="{name}" value="1" {"checked" if checked else ""}>{e(label)}</label>'
+def hidden(name,value):return f'<input type="hidden" name="{name}" value="{e(value)}">'
+def header(title,desc=''):return f'<header><p class="eyebrow">BOOKIT AUTO / ULIÈGE</p><h1>{e(title)}</h1><p class="muted">{e(desc)}</p></header>'
+def url(account,tab='home',**extra):return './?'+urlencode({'account':account,'tab':tab,**extra})
+def form(csrf,action,ident):return '<form method="post" action="./">'+hidden('csrf',csrf)+hidden('action',action)+hidden('account',ident)
+
+def render(store,coord,ident,tab,csrf,notice=''):
+    items=store.list();a=next((x for x in items if x['id']==ident),items[0]);ident=a['id'];root=store.root_for(ident);raw=a['raw'];now=datetime.now(configuration.TZ)
+    try:cfg=accounts.validate(raw);status=haos.public_status(cfg,root)
+    except ValueError:cfg=None;status={'plans':[],'mode':'invalid'}
+    with coord.lock:busy=ident in coord.active;result=coord.results.get(ident,'')
+    history=booking_history.read(root);today=now.date().isoformat();current=next((r for r in history if r['date']==today),None)
+    nav=[('home','Accueil'),('planning','Planning'),('places','Places'),('accounts','Comptes'),('settings','Réglages'),('diagnostics','Diagnostics')]
+    parts=['<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Bookit Auto</title><style>'+CSS+'</style></head><body><aside><div class="brand">B<span>Bookit Auto</span></div><p class="muted">ULiège · 1.0 bêta</p><nav>']
+    for key,label in nav:parts.append(f'<a class="{"selected" if tab==key else ""}" href="{e(url(ident,key))}">{label}</a>')
+    parts.append('</nav><div class="accounts"><p class="eyebrow">COMPTES</p>')
+    for item in items:parts.append(f'<a class="{"selected" if item["id"]==ident else ""}" href="{e(url(item["id"],tab))}">{e(item["label"])}{" · principal" if item["owner"] else ""}</a>')
+    parts.append('</div></aside><main>')
+    if notice:parts.append(f'<p class="notice" role="status">{e(notice)}</p>')
+    if raw.get('migration_notice')=='fixed_disabled':parts.append('<p class="notice">Migration : les coordonnées fixes ne confirment pas la présence. Check-in automatique à reconfigurer avec une source GPS réelle. Le planning importé est en pause jusqu’à validation.</p>')
+    elif raw.get('migration_notice')=='review_required':parts.append('<p class="notice">Planning importé en pause. Vérifiez les réglages, puis activez le mode Automatique.</p>')
+    if busy:parts.append('<p class="notice">Opération en cours — configuration verrouillée pour ce compte.</p>')
+    if tab=='home':
+        parts.append(header('Bonjour, '+a['label'],'État local des réservations et prochaines actions.'))
+        parts.append('<div class="summary"><article><span class="eyebrow">AUJOURD’HUI</span>')
+        if current:
+            cancelled=exists(root/'cancellations'/(today+'.json'));state='Annulée par e-mail' if cancelled else ('Confirmée' if current['state']=='confirmed' else 'Résultat incertain')
+            parts.append(f'<h2>Place {e(seat_label(current))}</h2><p class="large">{e(current["start"])} – {e(current["end"])}</p><p>{e(state)}</p><p class="muted">Check-in : {e({"confirmed":"confirmé","unknown":"incertain","not_confirmed":"non confirmé"}.get(checkin.stored_state(root,current),"non confirmé"))}</p>')
+            if not cancelled and current['state']=='confirmed':parts.append('<a class="button secondary" href="https://bookit.lib.uliege.be/r/checkin" target="_blank" rel="noopener noreferrer">Check-in officiel</a> <a class="button secondary" href="https://bookit.lib.uliege.be/r/checkout" target="_blank" rel="noopener noreferrer">Check-out officiel</a>')
+        else:parts.append('<h2>Aucune réservation connue</h2><p>Les réservations non importées ne sont pas visibles.</p>')
+        parts.append('</article><article><span class="eyebrow">AUTOMATISATION</span><h2>'+e({'idle':'En pause','schedule':'Active','diagnostic':'Diagnostic'}.get(status['mode'],'À vérifier'))+'</h2><p>'+e(result or 'En attente')+'</p><a class="button secondary" href="'+e(url(ident,'planning'))+'">Modifier le planning</a></article></div>')
+        parts.append('<h2>Prochaines actions</h2><article>')
+        for p in status['plans'][:10]:parts.append(f'<div class="line"><strong>{e(short_day(p["target"]))}</strong><span>{e(p["start"])} – {e(p["end"])}</span><small>{e(short_day(p["opening"][:10]))} à {e(p["opening"][11:16])} · {e(p["kind"])}</small></div>')
+        if not status['plans']:parts.append('<p class="muted">Aucune action planifiée.</p>')
+        parts.append('</article><h2>Historique local</h2><article>')
+        for r in history[:60]:
+            state='Annulée' if exists(root/'cancellations'/(r['date']+'.json')) else {'confirmed':'Confirmée','submitted_or_unknown':'Incertaine'}.get(r['state'],'Inconnue');parts.append(f'<div class="line"><strong>{e(short_day(r["date"]))}</strong><span>{e(r["start"])} – {e(r["end"])} · {e(seat_label(r))}</span><small>{e(state)}</small></div>')
+            if r['state']=='confirmed' and state!='Annulée' and r['date']>=today:
+                parts.append(form(csrf,'code',ident)+hidden('date',r['date'])+field('code','Code reçu (laisser vide pour effacer)','',extra='maxlength="32" autocomplete="off"')+'<button class="secondary">Enregistrer le code</button></form>')
+        for day in booking_history.invalid_guards(root,history):parts.append(f'<p class="notice">Protection illisible : {e(day)} — aucune nouvelle réservation.</p>')
+        parts.append('</article>')
+    elif tab=='planning':
+        parts.append(header('Planning','Horaire récurrent et réservations ponctuelles.'))
+        parts.append('<article><h2>Programme hebdomadaire</h2>'+form(csrf,'plan',ident)+'<label>Mode<select name="mode">'+''.join(f'<option value="{m}" {"selected" if raw.get("mode")==m else ""}>{n}</option>' for m,n in [('idle','Pause'),('schedule','Automatique'),('diagnostic','Diagnostic')])+'</select></label><div class="days">')
+        for key,label in zip(configuration.DAY_KEYS,DAYS):parts.append(switch(key,label,raw.get(key)))
+        parts.append('</div><div class="fields">')
+        for key,label in [('start','Semaine · début'),('end','Semaine · fin'),('saturday_start','Samedi · début'),('saturday_end','Samedi · fin'),('sunday_start','Dimanche · début'),('sunday_end','Dimanche · fin'),('trigger','Heure du déclenchement')]:parts.append(field(key,label,raw.get(key,''),'time'))
+        parts.append(field('booking_days_ahead','Jours à l’avance',raw.get('booking_days_ahead',4),'number','min="1" max="4" required')+'</div><h3>Préférences de places</h3>'+field('seat_url','Place principale (ID ou lien officiel)',raw.get('seat_url',''),extra='required')+field('favorites','Alternatives ordonnées (IDs séparés par des virgules)',','.join(map(str,raw.get('favorites',[]))))+'<p class="muted">Le moteur exige un créneau complet. Les plans officiels ne sont pas encore intégrés.</p><button>Enregistrer le planning</button></form></article>')
+        parts.append('<article><h2>Réservation ponctuelle</h2><p class="muted">Déclenchement programmé ; aucune réservation réelle au clic. Le mode Automatique est requis.</p>'+form(csrf,'job',ident)+'<div class="fields">'+field('at','Déclenchement', '', 'datetime-local','required')+field('date','Jour réservé',today,'date','required')+field('start','Début','','time','required')+field('end','Fin','','time','required')+'</div>'+field('seats','Places (IDs ou liens séparés par des virgules)',raw.get('seat_url',''),extra='required')+'<button>Ajouter</button></form>')
+        for i,j in enumerate(raw.get('scheduled_jobs',[])):
+            parts.append('<div class="line"><span>'+e(j['date']+' · '+j['start']+' – '+j['end'])+'</span>'+form(csrf,'remove_job',ident)+hidden('index',i)+'<button class="secondary">Retirer</button></form></div>')
+        parts.append('</article><article><h2>Exceptions au planning</h2><p class="muted">Suspend une journée à venir sans annuler les réservations déjà confirmées.</p>')
+        parts.append(form(csrf,'skip',ident)+field('date','Jour à ignorer',today,'date','required')+'<button>Ignorer cette journée</button></form>')
+        for day in sorted(raw.get('skip_dates',[])):
+            parts.append('<div class="line"><span>'+e(day)+'</span>'+form(csrf,'unskip',ident)+hidden('date',day)+'<button class="secondary">Rétablir</button></form></div>')
+        parts.append('</article><article><h2>Les 14 prochains jours</h2><div class="calendar">')
+        for i in range(14):
+            d=now.date()+timedelta(days=i);ds=d.isoformat();r=next((x for x in history if x['date']==ds),None);skipped=ds in raw.get('skip_dates',[])
+            if r:state='Annulée' if exists(root/'cancellations'/(ds+'.json')) else ('Confirmée' if r['state']=='confirmed' else 'Incertaine')
+            elif skipped:state='Ignoré'
+            elif cfg and cfg['mode']=='schedule' and d.isoweekday() in cfg['days']:state='Plan habituel'
+            else:state='—'
+            parts.append('<div><small>'+e(DAYS[d.weekday()])+'</small><strong>'+e(d.strftime('%d/%m'))+'</strong><span>'+e(state)+'</span></div>')
+        parts.append('</div></article>')
+    elif tab=='places':
+        parts.append(header('Places favorites','Ordre des alternatives et plans officiels.'))
+        parts.append('<article><h2>Santé – CHU</h2><p>Le plan officiel est disponible dans Bookit. Aucun emplacement n’a été inventé.</p><a class="button secondary" target="_blank" rel="noopener noreferrer" href="https://img.lib.uliege.be/libcal/plans/sante-chu_2_1800x2547.jpg">Ouvrir le plan officiel</a><p><a href="https://bookit.lib.uliege.be/spaces?gid=1504&amp;lid=878" target="_blank" rel="noopener noreferrer">Voir la grille officielle</a></p>')
+        parts.append('<p><a href="https://bookit.lib.uliege.be/seats?gid=8968&amp;lid=966" target="_blank" rel="noopener noreferrer">Léon Graulich : plan et disponibilités</a></p></article>')
+        parts.append('<article><h2>Préférences de ce compte</h2>'+form(csrf,'seats',ident)+field('seat_url','Place principale',raw.get('seat_url',''),extra='required')+field('favorites','Alternatives ordonnées',','.join(map(str,raw.get('favorites',[]))))+'<p class="muted">Jusqu’à huit places au total. Les identifiants sont vérifiés sur les pages officielles lors de l’exécution.</p><button>Enregistrer</button></form></article>')
+        parts.append('<article><h2>Disponibilité ponctuelle</h2><p class="muted">Consultation unique des places favorites pour un créneau complet, sans réservation ni blocage de place. Une consultation maximum par minute pour l’installation.</p>'+form(csrf,'availability',ident)+'<div class="fields">'+field('date','Jour',today,'date','required')+field('start','Début','','time','required')+field('end','Fin','','time','required')+'</div><button>Consulter</button></form>')
+        snapshot=root/'availability.json'
+        try:
+            if snapshot.is_symlink() or snapshot.stat().st_size>32768:raise ValueError('snapshot')
+            data=json.loads(snapshot.read_text());parts.append('<p class="muted">Dernière consultation : '+e(data['observed'])+' · '+e(data['date'])+' · '+e(data['start'])+' – '+e(data['end'])+'</p>')
+            for row in data['seats']:parts.append('<div class="line"><strong>#'+e(row['seat'])+'</strong><span>'+e({'free':'Créneau intégral disponible','not_fully_available':'Créneau incomplet ou indisponible','unknown':'Réponse non vérifiée'}.get(row['state'],'Inconnu'))+'</span></div>')
+        except (OSError,ValueError,KeyError,TypeError):pass
+        parts.append('</article>')
+    elif tab=='accounts':
+        parts.append(header('Comptes','Administration locale. Un compte Bookit par étudiant, avec son accord.'))
+        for item in items:
+            parts.append('<article><h2>'+e(item['label'])+(' · prioritaire' if item['owner'] else '')+'</h2>'+form(csrf,'identity',item['id'])+field('label','Nom affiché',item['label'],extra='required')+field('username','Identifiant ULiège',item['raw'].get('username',''),extra='required')+field('password','Nouveau mot de passe (vide = inchangé)','','password','autocomplete="new-password"')+field('email','Adresse de routage IMAP',item['email'] or '', 'email')+switch('consent_reviewed','Le titulaire a accepté le consentement officiel',item['raw'].get('consent_reviewed'))+'<button>Enregistrer le compte</button></form></article>')
+        parts.append('<article><h2>Ajouter un compte</h2>'+form(csrf,'identity','')+field('label','Nom affiché',extra='required')+field('username','Identifiant ULiège',extra='required')+field('password','Mot de passe','','password','required autocomplete="new-password"')+field('email','Adresse de routage IMAP','','email')+switch('consent_reviewed','Le titulaire a accepté le consentement officiel')+'<button>Ajouter en pause</button></form></article>')
+    elif tab=='settings':
+        parts.append(header('Réglages','Présence, import centralisé et Home Assistant.'))
+        parts.append('<article><h2>Check-in automatique</h2>'+form(csrf,'presence',ident)+switch('auto_checkin','Activer avec position GPS réelle',raw.get('auto_checkin'))+field('location_entity','Entité device_tracker',raw.get('location_entity',''))+'<p class="muted">Une position récente dans le périmètre de la bibliothèque configurée est nécessaire. Seul le CHU a été étudié dans les captures ; les autres implantations nécessitent une validation sur place. Le check-out reste disponible sur le portail officiel.</p><button>Enregistrer</button></form></article>')
+        parts.append('<article><h2>Implantations et zones GPS</h2><p class="muted">ID de bibliothèque (lid) du site officiel. Ce point définit une zone de contrôle, pas une position déclarée par l’utilisateur.</p>')
+        for lid,site in store.catalogue().items():parts.append('<div class="line"><strong>'+e(site['name'])+'</strong><small>lid '+e(lid)+' · rayon '+e(site['radius'])+' m</small></div>')
+        parts.append(form(csrf,'library',ident)+field('lid','Identifiant Bookit',extra='required')+field('name','Nom exact dans les e-mails',extra='required')+'<div class="fields">'+field('lat','Latitude du site',kind='number',extra='step="any" required')+field('lon','Longitude du site',kind='number',extra='step="any" required')+field('radius','Rayon (m)',120,'number','min="25" max="500" required')+'</div><button>Ajouter / mettre à jour</button></form></article>')
+        parts.append('<article><h2>Boîte centralisée & MQTT</h2>'+form(csrf,'settings',ident)+field('entry','Identifiant de l’intégration IMAP dédiée',store.setting('imap_entry'))+switch('mqtt','Publier les capteurs MQTT',store.setting('mqtt')=='on')+'<p class="muted">L’IMAP nécessite un redémarrage après modification. Utiliser le template fourni et une boîte dédiée de confiance.</p><button>Enregistrer</button></form><p>File IMAP : '+e(store.counts())+'</p></article>')
+    else:
+        parts.append(header('Diagnostics','Rapports et temps de réponse — aucune donnée de session.'))
+        for p in sorted((root/'reports').glob('*.json'),reverse=True)[:30]:
+            if not report_web.valid_report_name(p.name):continue
+            r=report_web.read_report(p)
+            if r:
+                try:s=report_web.summarize(r)
+                except (ValueError,TypeError,KeyError):continue
+                parts.append(f'<article><div class="line"><strong>{e(s["label"])}</strong><span>{e(s["time"])}</span><a href="./?{e(urlencode({"account":ident,"report":p.name}))}">JSON</a></div><div class="fields"><p>Total : {e(report_web.duration(s["duration"]))}</p><p>HTTP : {e(report_web.duration(s["http_ms"]))}</p><p>Écritures : {e(report_web.duration(s["checkpoint_ms"]))}</p></div></article>')
+    parts.append('<footer>Bookit Auto · Bêta locale · Vérifier les résultats incertains sur le site officiel.</footer></main></body></html>');return ''.join(parts).encode()
+
+def mutate(store,coord,f):
+    ident=f.get('account','');a=next((x for x in store.list() if x['id']==ident),None);action=f['action'];raw=dict(a['raw']) if a else dict(accounts.DEFAULT)
+    if action=='identity':
+        if ident and not a:raise ValueError('account')
+        raw.update(username=f['username'].strip(),consent_reviewed=f.get('consent_reviewed')=='1')
+        if f.get('password'):raw['password']=f['password']
+        if not raw.get('password'):raise ValueError('password')
+        return coord.save(ident,f['label'],f.get('email',''),raw),'accounts'
+    if a is None:raise ValueError('account')
+    if action=='availability':
+        coord.availability(ident,f['date'],f['start'],f['end']);return ident,'places'
+    if action=='library':
+        rows=store.catalogue();rows[f['lid']]={'name':f['name'],'latitude':float(f['lat']),'longitude':float(f['lon']),'radius':float(f['radius'])}
+        with coord.lock:
+            if coord.active:raise ValueError('account_busy')
+            store.set_setting('libraries',json.dumps(libraries.validate(rows),ensure_ascii=False))
+        return ident,'settings'
+    if action=='settings':
+        entry=f.get('entry','').strip()
+        if entry and not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',entry):raise ValueError('entry')
+        store.set_setting('imap_entry',entry);store.set_setting('mqtt','on' if f.get('mqtt')=='1' else 'off');return ident,'settings'
+    if action=='plan':
+        for k in ('mode','seat_url','start','end','saturday_start','saturday_end','sunday_start','sunday_end','trigger'):raw[k]=f[k]
+        raw.update({k:f.get(k)=='1' for k in configuration.DAY_KEYS});raw['booking_days_ahead']=int(f['booking_days_ahead']);raw['favorites']=[s.strip() for s in f.get('favorites','').split(',') if s.strip()]
+        if raw.get('migration_notice')=='review_required':raw.pop('migration_notice',None)
+        tab='planning'
+    elif action=='seats':
+        raw['seat_url']=f['seat_url'];raw['favorites']=[s.strip() for s in f.get('favorites','').split(',') if s.strip()];tab='places'
+    elif action in ('skip','unskip'):
+        day=date.fromisoformat(f['date']).isoformat();dates=set(raw.get('skip_dates',[]))
+        if action=='skip':
+            if day<datetime.now(configuration.TZ).date().isoformat():raise ValueError('past_date')
+            dates.add(day)
+        else:dates.discard(day)
+        raw['skip_dates']=sorted(dates);tab='planning'
+    elif action=='job':
+        raw['scheduled_jobs']=[*raw.get('scheduled_jobs',[]),{k:f[k] for k in ('at','date','start','end','seats')}];tab='planning'
+        if datetime.fromisoformat(f['at']).replace(tzinfo=configuration.TZ)<=datetime.now(configuration.TZ):raise ValueError('past_job')
+    elif action=='remove_job':
+        jobs=list(raw.get('scheduled_jobs',[]));i=int(f['index'])
+        if not 0<=i<len(jobs):raise ValueError('index')
+        jobs.pop(i);raw['scheduled_jobs']=jobs;tab='planning'
+    elif action=='presence':
+        raw.update(location_mode='gps',location_entity=f.get('location_entity',''),auto_checkin=f.get('auto_checkin')=='1');raw.pop('migration_notice',None);tab='settings'
+    elif action=='code':
+        with coord.lock:
+            if ident in coord.active:raise ValueError('account_busy')
+            booking_history.set_code(store.root_for(ident),{k:[f[k]] for k in ('csrf','date','code')})
+        return ident,'home'
+    else:raise ValueError('action')
+    coord.save(ident,a['label'],a['email'] or '',raw);return ident,tab
+
+def handler(store,coord,trusted_ip='172.30.32.2'):
+    csrf=secrets.token_urlsafe(32)
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def reply(self,status,data=b'',content='text/plain; charset=utf-8',location=None):
+            self.send_response(status);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+            if location:self.send_header('Location',location)
+            self.end_headers();self.wfile.write(data)
+        def do_GET(self):
+            if self.client_address[0]!=trusted_ip:return self.reply(403,b'Forbidden')
+            p=urlsplit(self.path);q=parse_qs(p.query);ident=q.get('account',['owner'])[0];tab=q.get('tab',['home'])[0]
+            if p.path!='/':return self.reply(404,b'Not found')
+            if 'report' in q:
+                name=q['report'][0]
+                if not report_web.valid_report_name(name) or not any(a['id']==ident for a in store.list()):return self.reply(404,b'Not found')
+                path=store.root_for(ident)/'reports'/name
+                if not report_web.read_report(path):return self.reply(404,b'Not found')
+                return self.reply(200,path.read_bytes(),'application/json')
+            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'ok':'Modification enregistrée','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.'}.get(q.get('notice',[''])[0],'')),'text/html; charset=utf-8')
+            except (ValueError,OSError,sqlite3.Error):return self.reply(503,b'Local state unavailable')
+        def do_POST(self):
+            if self.client_address[0]!=trusted_ip:return self.reply(403,b'Forbidden')
+            if urlsplit(self.path).path!='/':return self.reply(404,b'Not found')
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<=32768 or self.headers.get_content_type()!='application/x-www-form-urlencoded':raise ValueError('body')
+                q=parse_qs(self.rfile.read(n).decode(),keep_blank_values=True,max_num_fields=100)
+                if any(len(v)!=1 for v in q.values()):raise ValueError('duplicates')
+                f={k:v[0] for k,v in q.items()}
+                if not hmac.compare_digest(f.get('csrf',''),csrf):return self.reply(403,b'Forbidden')
+                with coord.lock:ident,tab=mutate(store,coord,f)
+                return self.reply(303,location=url(ident,tab,notice='ok'))
+            except (ValueError,KeyError,TypeError,OSError,sqlite3.Error):return self.reply(303,location=url('owner','home',notice='error'))
+    return Handler
+
+def start(store,coord):
+    server=ThreadingHTTPServer(('0.0.0.0',8099),handler(store,coord));server.serve_forever()

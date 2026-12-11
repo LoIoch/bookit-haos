@@ -4,8 +4,9 @@ No mailbox credentials, raw email, or codes in logs. No Bookit check-in calls.
 from datetime import date, time, timedelta, datetime
 from zoneinfo import ZoneInfo
 from html import unescape
-from dataclasses import dataclass
-import json, os, re, secrets, threading
+from dataclasses import dataclass, field
+import json, os, re, threading
+from persistence import atomic
 import time as clock
 import requests
 import websocket
@@ -26,7 +27,7 @@ class Confirmation:
     start: str
     end: str
     label: str
-    code: str
+    code: str = field(repr=False)
 
 
 def single(value):
@@ -93,27 +94,28 @@ def matching(root, msg):
     return rows[0] if len(rows)==1 else None
 
 
-def store(root,msg,resolve=official_label):
-    row=matching(root,msg)
+def store(root,msg,resolve=official_label,gate=None):
+    if gate is not None and not gate.acquire(False):return 'busy'
+    try:row=matching(root,msg)
+    finally:
+        if gate is not None:gate.release()
     if row is None: return 'no_match'
     label=resolve(row['seat_id'])
     if label is None: return 'seat_unverified'
     if label!=msg.label: return 'no_match'
-    again=matching(root,msg)
-    if again is None or again['seat_id']!=row['seat_id']: return 'no_match'
-    if again['checkin_code']: return 'duplicate' if again['checkin_code']==msg.code else 'conflict'
-    folder=root/'checkin_codes'; folder.mkdir(mode=0o700,parents=True,exist_ok=True)
-    target=folder/(msg.day+'.txt'); tmp=folder/(msg.day+'-'+secrets.token_hex(8)+'.tmp')
+    # Resolve public metadata without holding the scheduler's mutex.
+    if gate is not None and not gate.acquire(False):
+        return 'busy'
     try:
-        fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        with os.fdopen(fd,'w',encoding='utf-8') as f: f.write(msg.code); f.flush(); os.fsync(f.fileno())
-        try: os.link(tmp,target)
-        except FileExistsError: return 'duplicate' if booking_history.read_code(root,msg.day)==msg.code else 'conflict'
-        fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY)
-        try: os.fsync(fd)
-        finally: os.close(fd)
-        return 'imported'
-    finally: tmp.unlink(missing_ok=True)
+        again=matching(root,msg)
+        if again is None or again['seat_id']!=row['seat_id']: return 'no_match'
+        if again['checkin_code']: return 'duplicate' if again['checkin_code']==msg.code else 'conflict'
+        target=root/'checkin_codes'/(msg.day+'.txt')
+        if atomic(target, msg.code.encode('utf-8'), exclusive=True):
+            return 'imported'
+        return 'duplicate' if booking_history.read_code(root,msg.day)==msg.code else 'conflict'
+    finally:
+        if gate is not None:gate.release()
 
 
 def receive(ws):
@@ -137,9 +139,10 @@ class Listener:
     def __init__(self,root,gate,entry_id=''):
         self.root=root; self.gate=gate; self.entry_id=entry_id; self.connection='connecting'; self.last='waiting'
         self.count=0; self.received=0; self.last_at=None; self.reason=None
+        self.pending=[]
 
     def status(self):
-        return {'mail_connection':self.connection,'mail_result':self.last,'mail_count':self.count,'mail_last_at':self.last_at,'mail_received':self.received,'mail_reason':self.reason}
+        return {'mail_connection':self.connection,'mail_result':self.last,'mail_count':self.count,'mail_last_at':self.last_at,'mail_received':self.received,'mail_reason':self.reason,'mail_pending':len(self.pending)}
 
     def handle(self,obj):
         event=obj.get('event')
@@ -151,15 +154,29 @@ class Listener:
         if self.reason: self.last='ignored'; return
         msg=parse_event(data,datetime.now(TZ).date())
         if msg is None: self.last='ignored'; self.reason='invalid_confirmation'; return
-        # Wait until an in-flight reservation has persisted its confirmation.
-        if not self.gate.acquire(timeout=90): self.last='busy'; return
-        try: ready=matching(self.root,msg) is not None
-        finally: self.gate.release()
-        try: result=store(self.root,msg) if ready else 'no_match'
-        except (OSError,ValueError): result='local_error'
-        self.last=result; self.last_at=datetime.now(TZ).isoformat(timespec='seconds')
-        if result=='imported': self.count+=1
-        print('Import Bookit IMAP : '+result,flush=True)
+        # Keep a bounded, volatile queue instead of blocking WebSocket reception
+        # during the booking opening. Never persist an unmatched email/code.
+        if msg not in self.pending:
+            if len(self.pending)>=50:
+                self.last='queue_full';return
+            self.pending.append(msg)
+        self.process_pending()
+
+    def process_pending(self):
+        if not self.pending:return
+        if not self.gate.acquire(False):
+            self.last='busy';return
+        self.gate.release()
+        for msg in self.pending[:3]:
+            if msg.day < datetime.now(TZ).date().isoformat():
+                self.pending.remove(msg);continue
+            try: result=store(self.root,msg,gate=self.gate)
+            except (OSError,ValueError): result='local_error'
+            self.last=result; self.last_at=datetime.now(TZ).isoformat(timespec='seconds')
+            if result=='busy':return
+            self.pending.remove(msg)
+            if result=='imported': self.count+=1
+            print('Import Bookit IMAP : '+result,flush=True)
 
     def run(self):
         delay=2
@@ -171,12 +188,16 @@ class Listener:
                 self.connection='connecting'
                 ws=websocket.create_connection(WS,timeout=10,http_no_proxy=['supervisor'],redirect_limit=0,suppress_origin=True)
                 subscribe(ws,token); self.connection='connected'; delay=2
-                ws.settimeout(45); ping=None; seq=1
+                ws.settimeout(5); ping=None; seq=1; last_seen=clock.monotonic()
                 while True:
+                    self.process_pending()
                     try: obj=receive(ws)
                     except websocket.WebSocketTimeoutException:
-                        if ping is not None: raise
-                        seq+=1; ping=seq; ws.send(json.dumps({'id':ping,'type':'ping'})); continue
+                        if clock.monotonic()-last_seen<45:continue
+                        if ping is not None:raise
+                        seq+=1; ping=seq; last_seen=clock.monotonic()
+                        ws.send(json.dumps({'id':ping,'type':'ping'})); continue
+                    last_seen=clock.monotonic()
                     if obj.get('type')=='pong' and obj.get('id')==ping: ping=None
                     self.handle(obj)
             except (OSError,ValueError,websocket.WebSocketException): self.connection='disconnected'

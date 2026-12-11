@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 from contextlib import contextmanager
 import time
+from persistence import exists
 
 PREP_SECONDS = 30
 LATE_SECONDS = 60
@@ -19,13 +20,22 @@ def target(opening, cfg):
     return opening.date() + timedelta(days=cfg['offset'])
 
 def eligible(opening, cfg):
-    return target(opening, cfg).isoweekday() in cfg['days']
+    return target(opening, cfg).isoweekday() in cfg['days'] and target(opening,cfg).isoformat() not in cfg.get('skip_dates',())
 
-def active_opening(now, cfg):
+def guard(root, opening):
+    return root/'attempts'/(opening.date().isoformat()+'.lock')
+
+
+def blocked(root, opening, cfg):
+    return exists(guard(root, opening)) or exists(root/'bookings'/(target(opening,cfg).isoformat()+'.json'))
+
+
+def active_opening(now, cfg, root=None):
     for delta in (-1, 0, 1):
         opening = opening_on(now.date()+timedelta(days=delta), cfg['trigger'], now.tzinfo)
         if opening is not None and eligible(opening, cfg) and -PREP_SECONDS <= now.timestamp()-opening.timestamp() < LATE_SECONDS:
-            return opening
+            if root is None or not blocked(root, opening, cfg):
+                return opening
     return None
 
 def upcoming(now, cfg, root, limit=7):
@@ -34,7 +44,7 @@ def upcoming(now, cfg, root, limit=7):
         opening=opening_on(now.date()+timedelta(days=delta),cfg['trigger'],now.tzinfo)
         if opening is None or not eligible(opening,cfg) or now.timestamp()-opening.timestamp()>=LATE_SECONDS:
             continue
-        if (root/'attempts'/(opening.date().isoformat()+'.lock')).exists() or (root/'bookings'/(target(opening,cfg).isoformat()+'.json')).exists():
+        if blocked(root, opening, cfg):
             continue
         result.append(opening)
         if len(result)>=limit:break

@@ -1,5 +1,3 @@
-# Bookit Auto ULiège
+# Bookit Auto ULiège — 1.0.0-beta.1
 
-Réservation personnelle d'une place via son lien Bookit. Choisis les jours et les plages horaires : semaine, samedi et dimanche. Préparation avant 21 h, réservation à J+4 par défaut. Tableau de bord privé, diagnostics et test manuel explicite. Aucun navigateur, aucun check-in automatique.
-
-Consulter la documentation avant d'activer la planification. Respecter le règlement et réserver uniquement les places nécessaires.
+Application multi-compte expérimentale. Le planning importé est en pause à la première migration. Utiliser **Ouvrir l’interface web** pour gérer les comptes, horaires, préférences, e-mails et paramètres de présence. Le mode check-in automatique exige une présence réelle validée. Les actions de check-out et annulation s’effectuent sur le portail officiel. Pour la procédure complète et les limites, voir les fichiers README.md, MIGRATION.md, VALIDATION.md à la racine du dépôt.

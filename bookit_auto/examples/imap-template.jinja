@@ -1,0 +1,16 @@
+{# Exemple HA : dossier bookit, entrée IMAP explicitement configurée.
+   Adapter Delivered-To à l'en-tête d'alias réellement ajouté par votre serveur.
+   Ne pas employer une adresse trouvée dans le corps du message.
+   Ne sélectionner que les messages Bookit authentifiés/transférés par une règle de confiance. #}
+{% set body = text | regex_replace('(?i)<br\\s*/?>', '\n') | regex_replace('<[^>]+>', ' ') | regex_replace('&nbsp;', ' ') %}
+{% set aliases = headers.get('Delivered-To', []) %}
+{% set places = body | regex_findall('\\b[A-ZÉÈÊÀÛÎÇ]{2,20}-[0-9]{3}\\b') | unique | list %}
+{% set hours = body | regex_findall('(?i)\\d{1,2}:\\d{2}\\s*[-–]\\s*\\d{1,2}:\\d{2}\\s+(?:(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\\s+)?\\d{1,2}\\s+[a-zéûôîàè]+\\s+\\d{4}') | unique | list %}
+{% set codes = body | regex_findall('Code de check-in/check-out:\\s*([A-Z0-9]{3,8})') | unique | list %}
+{# Étendre cette liste avec le nom exact observé pour les autres implantations. #}
+{% set sites = body | regex_findall('(?i)Santé\\s*[-–]\\s*CHU') | unique | list %}
+{% if 'ULiège Library' in subject and aliases | length == 1 and places | length == 1 and hours | length == 1 and sites | length >= 1 %}
+  {{ {'account': aliases[0] | lower | trim, 'place': places[0], 'library': 'Santé – CHU', 'horaire': hours[0], 'code': codes} | to_json }}
+{% else %}
+  {{ {} | to_json }}
+{% endif %}

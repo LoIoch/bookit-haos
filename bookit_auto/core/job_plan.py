@@ -2,6 +2,7 @@
 from datetime import datetime, date, time, timedelta
 import hashlib, json, re
 import seat_resolver, scheduling
+from persistence import exists
 
 MAX_JOBS=50
 MAX_SEATS=8
@@ -29,16 +30,16 @@ def parse(raw,tz):
     return sorted(jobs,key=lambda j:(j['at'].timestamp(),j['id']))
 
 def guard(root,job):return root/'attempts'/('job-'+job['id']+'.lock')
-def blocked(root,job):return guard(root,job).exists() or (root/'bookings'/(job['day'].isoformat()+'.json')).exists()
+def blocked(root,job):return exists(guard(root,job)) or exists(root/'bookings'/(job['day'].isoformat()+'.json'))
 def upcoming(now,cfg,root):
-    return [j for j in cfg.get('jobs',[]) if now.timestamp()-j['at'].timestamp()<scheduling.LATE_SECONDS and not blocked(root,j)]
+    return [j for j in cfg.get('jobs',[]) if now.timestamp()-j['at'].timestamp()<scheduling.LATE_SECONDS and not blocked(root,j) and j['day'].isoformat() not in cfg.get('skip_dates',())]
 def active(now,cfg,root):
     return next((j for j in upcoming(now,cfg,root) if -scheduling.PREP_SECONDS<=now.timestamp()-j['at'].timestamp()<scheduling.LATE_SECONDS),None)
 def configuration(cfg,j):
     return {**cfg,'ids':{'seat_id':j['seats'][0]},'manual_day':j['day'],'manual_interval':(j['start'],j['end']),'candidate_seats':j['seats'],'job_id':j['id']}
 
 def state(now,root,job):
-    if (root/'bookings'/(job['day'].isoformat()+'.json')).exists():return 'Date déjà soumise'
-    if guard(root,job).exists():return 'Exécuté — voir rapport'
+    if exists(root/'bookings'/(job['day'].isoformat()+'.json')):return 'Date déjà soumise'
+    if exists(guard(root,job)):return 'Exécuté — voir rapport'
     if now.timestamp()-job['at'].timestamp()>=scheduling.LATE_SECONDS:return 'Expiré'
     return 'Programmé'

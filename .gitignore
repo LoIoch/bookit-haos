@@ -12,3 +12,12 @@ last-report.json
 *.dpapi
 *.pem
 *.key
+.pytest_cache/
+.coverage
+htmlcov/
+bookings/
+checkin_codes/
+checkin_results/
+session.enc
+session.salt
+reports/

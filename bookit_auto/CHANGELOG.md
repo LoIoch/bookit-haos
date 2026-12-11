@@ -1,3 +1,22 @@
+# 1.0.0-beta.1
+
+- Point d'entrée HAOS multi-compte ; exécuteur spawn borné à quatre processus ; priorité locale du compte principal, isolation des répertoires et sessions.
+- Configuration graphique chiffrée dans SQLite ; migration une fois en pause, gardes de soumission historiques préservées.
+- Nouveau tableau de bord, planning récurrent/ponctuel, exceptions, aperçu calendrier, favoris et consultation ponctuelle sans panier.
+- File IMAP SQLite, trois sujets reconnus, rapprochement exact avec les réservations locales, annulations affichées sans effacer les gardes.
+- Catalogue des implantations et validation de GPS réel, code manuel, liens officiels check-in/out. Le mode fixe historique est désactivé dans la nouvelle entrée de production.
+- MQTT Discovery opt-in via service Core, quatre capteurs par compte ; pas de commandes sensibles.
+- 22 tests de régression supplémentaires, benchmark synthétique, documentation et migration.
+- Limitations : pas de check-out/annulation HTTP, de remplacement de place, de plan cliquable vérifié ni de reprise des messages IMAP non reçus. Version expérimentale.
+
+# 0.8.0 — fiabilité et interface (expérimental)
+
+- Planificateur : ignore les ouvertures déjà traitées, afin de laisser avancer le check-in.
+- Écritures durables et exclusives partagées, import IMAP temporairement mis en attente, édition des codes sérialisée.
+- Tableau de bord : prochain check-in, navigation, historique repliable, styles mobiles et alertes de verrou illisible.
+- Configuration extraite, tests et CI. Aucun changement de format des données ou de slug.
+- Dépendances cibles mises à jour ; build et tests avec les nouvelles versions de Requests/cryptography ainsi que validation HAOS réelle à effectuer.
+
 # 0.7.5 — correctif IMAP
 - Dossier Bookit accepté quelle que soit la casse, compteur des événements et motif de rejet sans données sensibles.
 - Filtre facultatif par entry_id de l’intégration IMAP, vide par défaut.

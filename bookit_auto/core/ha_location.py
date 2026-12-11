@@ -24,12 +24,12 @@ def number(v, lower, upper):
         raise ValueError('invalid_position')
     return float(v)
 
-def distance(lat,lon):
-    a,b=map(math.radians,(lat,CHU[0])); dlon=math.radians(lon-CHU[1]); dlat=a-b
+def distance(lat,lon,center=CHU):
+    a,b=map(math.radians,(lat,center[0])); dlon=math.radians(lon-center[1]); dlat=a-b
     h=math.sin(dlat/2)**2+math.cos(a)*math.cos(b)*math.sin(dlon/2)**2
     return 6371000*2*math.asin(math.sqrt(min(1,max(0,h))))
 
-def assess(payload,entity,now):
+def assess(payload,entity,now,center=CHU,radius=RADIUS):
     try:
         if payload['entity_id']!=entity or payload['state'] in ('unknown','unavailable'):
             return 'location_unavailable',None
@@ -42,11 +42,11 @@ def assess(payload,entity,now):
         age=now.timestamp()-observed.timestamp()
         if not 0<=age<=MAX_AGE:return 'location_stale',None
         if accuracy>MAX_ACCURACY:return 'location_inaccurate',None
-        if distance(lat,lon)+accuracy>RADIUS:return 'location_outside',None
+        if distance(lat,lon,center)+accuracy>radius:return 'location_outside',None
         return 'location_ready',Position(lat,lon,accuracy,observed)
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError):return 'location_invalid',None
 
-def read(entity,now):
+def read(entity,now,center=CHU,radius=RADIUS):
     if not isinstance(entity,str) or not ENTITY.fullmatch(entity):return 'location_not_configured',None
     token=os.environ.get('SUPERVISOR_TOKEN')
     if not token:return 'location_api_unavailable',None
@@ -55,7 +55,7 @@ def read(entity,now):
             s.trust_env=False
             r=s.get(API+entity,headers={'Authorization':'Bearer '+token,'Accept':'application/json'},timeout=(3,5),allow_redirects=False)
             if r.status_code!=200:return 'location_api_unavailable',None
-            return assess(r.json(),entity,now)
+            return assess(r.json(),entity,now,center,radius)
     except (requests.RequestException,ValueError):return 'location_api_unavailable',None
 
 

@@ -1,5 +1,6 @@
 """Check-in eligibility, isolated HTTP tests and configured-source live submission."""
-from datetime import datetime, date, time, timedelta
+from datetime import datetime, date, time
+import datetime as dt
 from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 import booking_history
@@ -7,9 +8,20 @@ import booking_history
 TZ = ZoneInfo('Europe/Brussels')
 
 
+def local_time(row, key):
+    naive=dt.datetime.combine(date.fromisoformat(row['date']),time.fromisoformat(row[key]))
+    if naive.tzinfo is not None:raise ValueError('unexpected_timezone')
+    first=naive.replace(tzinfo=TZ,fold=0)
+    second=naive.replace(tzinfo=TZ,fold=1)
+    # The Bookit record has no UTC offset: do not infer a fold or a skipped hour.
+    if first.utcoffset()!=second.utcoffset() or dt.datetime.fromtimestamp(first.timestamp(),TZ).replace(tzinfo=None)!=naive:
+        raise ValueError('ambiguous_local_time')
+    return first
+
+
 def window(row):
-    start = datetime.combine(date.fromisoformat(row['date']), time.fromisoformat(row['start']), tzinfo=TZ)
-    return start - timedelta(minutes=10), start + timedelta(minutes=30)
+    start=local_time(row,'start').timestamp()
+    return dt.datetime.fromtimestamp(start-600,TZ),dt.datetime.fromtimestamp(start+1800,TZ)
 
 
 def eligibility(row, now):
@@ -19,7 +31,8 @@ def eligibility(row, now):
         return 'invalid'
     try:
         opens, closes = window(row)
-        ends = datetime.combine(date.fromisoformat(row['date']), time.fromisoformat(row['end']), tzinfo=TZ)
+        ends = local_time(row,'end')
+        if ends.timestamp()<=local_time(row,'start').timestamp():return 'invalid'
     except (ValueError, KeyError, TypeError):
         return 'invalid'
     if now.timestamp() < opens.timestamp():
@@ -57,7 +70,8 @@ def simulate(root, form):
     row = next((r for r in booking_history.read(root) if r['date'] == day and r['state'] == 'confirmed'), None)
     if row is None:
         raise ValueError('not_confirmed')
-    simulated_now = window(row)[0] + timedelta(minutes=10)
+    try:simulated_now = local_time(row,'start')
+    except (ValueError,TypeError,KeyError):return 'checkin_sim_invalid'
     if eligibility(row, simulated_now) == 'missing_code':
         return 'checkin_sim_missing_code'
     if eligibility(row, simulated_now) != 'awaiting_presence':
@@ -68,7 +82,8 @@ def simulate(root, form):
 
 # Live execution uses the selected source, never the loopback fixture.
 # Limit automation to the verified CHU location ID; legacy rows are manual only.
-import json, os, secrets
+import json
+from persistence import atomic, claim, exists
 import requests
 import ha_location
 import checkin_http_test
@@ -82,7 +97,8 @@ def state_file(root,row):
 def stored_state(root,row):
     try:
         p=state_file(root,row)
-        if not p.exists():return None
+        if not exists(p):return None
+        if p.is_symlink() or p.stat().st_size>16384:return 'unknown'
         data=json.loads(p.read_text(encoding='utf-8'))
         state=data.get('state')
         return state if state in ('confirmed','not_confirmed','unknown') else 'unknown'
@@ -102,21 +118,25 @@ def run_due(root,entity,now):
     """One actual submission for a confirmed CHU reservation and a validated configured location source.
     No retries on ambiguous or negative responses. Other locations remain manual.
     """
-    rows=[r for r in booking_history.read(root) if known_chu(r) and eligibility(r,now)=='awaiting_presence' and stored_state(root,r) is None]
+    catalogue=entity.get('libraries') if isinstance(entity,dict) else None
+    if catalogue is not None:
+        import libraries
+        match=lambda r:libraries.location(r,catalogue) is not None
+    else:match=known_chu
+    rows=[r for r in booking_history.read(root,since=now.date().isoformat()) if not exists(root/'cancellations'/(r['date']+'.json')) and match(r) and eligibility(r,now)=='awaiting_presence' and stored_state(root,r) is None]
     if len(rows)!=1:return 'no_due_checkin'
-    status,pos=ha_location.read_source(entity,now)
+    if catalogue is not None:
+        if entity.get('location_mode')!='gps':return 'presence_required'
+        site=libraries.location(rows[0],catalogue)
+        status,pos=ha_location.read(entity.get('location_entity',''),now,(site['latitude'],site['longitude']),site['radius'])
+    else:status,pos=ha_location.read_source(entity,now)
     if status not in ('location_ready','location_fixed_ready') or pos is None:return status
     row=rows[0]; current=datetime.now(TZ)
-    if eligibility(row,current)!='awaiting_presence':return 'no_due_checkin'
+    if eligibility(row,current)!='awaiting_presence' or exists(root/'cancellations'/(row['date']+'.json')):return 'no_due_checkin'
     if status=='location_ready' and not 0<=current.timestamp()-pos.observed.timestamp()<=ha_location.MAX_AGE:return 'location_stale'
-    path=state_file(root,row);path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    path=state_file(root,row)
     record={'state':'unknown','at':current.isoformat()}
-    try:
-        with path.open('x',encoding='utf-8') as f:json.dump(record,f);f.flush();os.fsync(f.fileno())
-        fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
-        try:os.fsync(fd)
-        finally:os.close(fd)
-    except FileExistsError:return 'already_attempted'
+    if not claim(path, json.dumps(record).encode()):return 'already_attempted'
     try:
         with requests.Session() as s:
             s.trust_env=False
@@ -124,14 +144,7 @@ def run_due(root,entity,now):
             result=response_state(status,payload)
         record['state']=result if result in ('confirmed','not_confirmed') else 'unknown'
     except (requests.RequestException,ValueError):pass
-    tmp=path.with_name(path.name+'.'+secrets.token_hex(8)+'.tmp')
-    try:
-        with tmp.open('x',encoding='utf-8') as f:json.dump(record,f);f.flush();os.fsync(f.fileno())
-        os.replace(tmp,path)
-        fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
-        try:os.fsync(fd)
-        finally:os.close(fd)
-    finally:tmp.unlink(missing_ok=True)
+    atomic(path, json.dumps(record).encode())
     return record['state']
 
 def test_http():

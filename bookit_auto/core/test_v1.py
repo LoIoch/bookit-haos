@@ -1,0 +1,121 @@
+"""Offline multi-account beta regression tests. No real Bookit requests."""
+import tempfile,unittest,json,re,threading,os,time as clock
+from concurrent.futures import Future,ProcessPoolExecutor
+from multiprocessing import get_context
+from datetime import datetime,date,timedelta
+from pathlib import Path
+from unittest.mock import patch,MagicMock
+from http.server import ThreadingHTTPServer
+from urllib.parse import urljoin
+import requests
+import accounts,coordinator,configuration,haos,app,checkin,mail_v1,mqtt_v1,dashboard_v1,libraries,ha_location,availability_v1
+from persistence import atomic,exists
+
+NOW=datetime(2026,12,10,20,59,40,tzinfo=configuration.TZ)
+DAY='2026-12-14'
+
+def raw(user='test',seat=159820,**kw):
+    return {**accounts.DEFAULT,'username':user,'password':'dummy-private-password','seat_url':str(seat),'mode':'schedule','monday':True,'consent_reviewed':True,**kw}
+
+def guard(root,day=DAY,state='submitted_or_unknown',seat=159820,lid=878,start='08:00',end='22:00'):
+    atomic(root/'bookings'/(day+'.json'),json.dumps(dict(date=day,state=state,seat_id=seat,lid=lid,start=start,end=end)).encode())
+
+def payload(**kw):return dict(kind='confirmation',day=DAY,start='08:00',end='22:00',label='ROUGE-059',code='TEST1',library='Santé - CHU',**kw)
+
+def event(email='owner@example.invalid',subject='Réservation effectuée',**kw):
+    data={'account':email,'place':'ROUGE-059','library':'Santé - CHU','horaire':'08:00 - 22:00 lundi 14 décembre 2026','code':'TEST1',**kw}
+    return {'type':'event','id':1,'event':{'event_type':'imap_content','data':{'entry_id':'test-entry','folder':'bookit','initial':True,'subject':'ULiège Library - '+subject,'custom':json.dumps(data)}}}
+
+class FakePool:
+    def __init__(self):self.calls=[]
+    def submit(self,*args):
+        f=Future();self.calls.append((args,f));return f
+
+def process_probe(seat,folder):
+    # Force overlapping execution with a file barrier, then inspect global app state.
+    app.select_seat(seat);Path(folder,str(seat)).touch();end=clock.monotonic()+10
+    while len(list(Path(folder).iterdir()))<2 and clock.monotonic()<end:clock.sleep(.01)
+    return os.getpid(),app.IDS['seat_id'],len(list(Path(folder).iterdir()))
+
+class V1(unittest.TestCase):
+    def setUp(self):self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
+    def tearDown(self):self.tmp.cleanup()
+    def store(self,legacy=None):return accounts.Store(self.root,legacy)
+    def owner(self,s,**kw):s.save('owner','Moi','owner@example.invalid',raw(**kw))
+    def friend(self,s,seat=159821,**kw):return s.save('','Ami','friend@example.invalid',raw('friend',seat,**kw))
+    def test_migration_preserves_existing_guard_and_pauses_fixed(self):
+        guard(self.root);s=self.store(raw(location_mode='fixed',auto_checkin=True,fixed_latitude=ha_location.CHU[0],fixed_longitude=ha_location.CHU[1]));a=s.list()[0]
+        self.assertEqual(a['raw']['mode'],'idle');self.assertEqual(a['raw']['previous_mode'],'schedule');self.assertFalse(a['raw']['auto_checkin']);self.assertEqual(a['raw']['migration_notice'],'fixed_disabled');self.assertTrue(exists(self.root/'bookings'/(DAY+'.json')))
+        self.assertEqual(accounts.Store(self.root,raw('different')).list()[0]['raw']['username'],'test')
+    def test_encrypted_config_and_unique_login(self):
+        s=self.store();self.owner(s);friend=self.friend(s);self.assertNotEqual(s.root_for(friend),s.root_for('owner'))
+        self.assertNotIn(b'dummy-private-password',s.db.read_bytes());self.assertNotIn(b'dummy-private-password',s.encrypt(raw()))
+        import sqlite3
+        with self.assertRaises(sqlite3.IntegrityError):s.save('','Duplicate','dup@example.invalid',raw('TEST'))
+        with self.assertRaises(ValueError):s.save('owner','Moi','owner@example.invalid',raw('other'))
+    def test_invalid_favorites_and_fixed(self):
+        for r in [raw(favorites=['159820']),raw(favorites=['https://example.invalid/seat/1']),raw(location_mode='fixed',auto_checkin=True,fixed_latitude=ha_location.CHU[0],fixed_longitude=ha_location.CHU[1]),raw(trigger='20:00')]:
+            with self.assertRaises(ValueError):accounts.validate(r)
+    def test_simultaneous_distinct_seats(self):
+        s=self.store();self.owner(s);friend=self.friend(s);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
+        self.assertEqual(len(pool.calls),2);self.assertEqual(set(c.active),{'owner',friend});self.assertTrue((s.root_for(friend)/'attempts'/'2026-12-10.lock').exists())
+        c.tick(NOW);self.assertEqual(len(pool.calls),2)
+    def test_owner_priority_and_alternative(self):
+        s=self.store();self.owner(s);friend=self.friend(s,159820,favorites=['159821']);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
+        self.assertEqual(pool.calls[0][0][2]['ids']['seat_id'],159820);self.assertEqual(pool.calls[1][0][2]['ids']['seat_id'],159821)
+    def test_same_seat_waits_without_claim(self):
+        s=self.store();self.owner(s);friend=self.friend(s,159820);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
+        self.assertEqual(len(pool.calls),1);self.assertFalse((s.root_for(friend)/'attempts'/'2026-12-10.lock').exists())
+        pool.calls[0][1].set_result(None);c.tick(NOW);self.assertEqual(len(pool.calls),2)
+    def test_confirmed_seat_stays_blocked_for_friend(self):
+        s=self.store();self.owner(s);friend=self.friend(s,159820);guard(s.root_for('owner'),state='confirmed');pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW);self.assertEqual(len(pool.calls),0)
+    def test_skip_date_no_claim(self):
+        s=self.store();self.owner(s,skip_dates=[DAY]);pool=FakePool();coordinator.Coordinator(s,pool).tick(NOW);self.assertEqual(pool.calls,[])
+    def test_worker_failure_keeps_claim(self):
+        s=self.store();self.owner(s);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW);pool.calls[0][1].set_exception(RuntimeError());c.tick(NOW);self.assertEqual(len(pool.calls),1)
+    def test_mail_routing_and_dedupe_persistent(self):
+        s=self.store();self.owner(s);friend=self.friend(s);l=mail_v1.Listener(s,'test-entry');obj=event('friend@example.invalid');l.handle(obj);l.handle(obj)
+        l.handle(event('unknown@example.invalid'));s2=accounts.Store(self.root)
+        self.assertEqual(s2.pending('owner'),[]);self.assertEqual(len(s2.pending(friend)),1);self.assertEqual(s2.pending(friend)[0][1]['code'],'TEST1')
+    def test_mail_wrong_entry_rejected(self):
+        s=self.store();self.owner(s);l=mail_v1.Listener(s,'wrong');l.handle(event());self.assertEqual(s.counts(),{})
+    def test_confirmation_resolves_uncertainty_without_post(self):
+        guard(self.root);self.assertEqual(mail_v1.reconcile(self.root,payload()),'applied');r=haos.booking_history.read(self.root)[0];self.assertEqual(r['state'],'confirmed');self.assertEqual(r['checkin_code'],'TEST1')
+    def test_cancellation_keeps_guard_and_no_resurrection(self):
+        guard(self.root,state='confirmed');p=payload();p['kind']='no_show';p['code']='';self.assertEqual(mail_v1.reconcile(self.root,p),'applied');self.assertTrue(exists(self.root/'bookings'/(DAY+'.json')));self.assertEqual(mail_v1.reconcile(self.root,payload()),'review')
+    def test_wrong_library_not_applied(self):
+        guard(self.root);p=payload();p['library']='Other';self.assertEqual(mail_v1.reconcile(self.root,p),'review');self.assertEqual(haos.booking_history.read(self.root)[0]['state'],'submitted_or_unknown')
+    def test_three_subjects(self):
+        for subject,kind in [('Réservation effectuée','confirmation'),('Réservation annulée','no_show'),("Annulation d'une réservation",'cancellation')]:
+            self.assertEqual(mail_v1.parse(event(subject=subject)['event']['data'],'test-entry')[1]['kind'],kind)
+    def test_non_chu_gps_geofence(self):
+        cat=libraries.validate({'999':{'name':'Fictif','latitude':50.,'longitude':5.,'radius':100}});self.assertIsNotNone(libraries.location({'lid':999},cat))
+        p={'entity_id':'device_tracker.test','state':'home','last_updated':NOW.isoformat(),'attributes':{'source_type':'gps','latitude':50.,'longitude':5.,'gps_accuracy':10}}
+        self.assertEqual(ha_location.assess(p,'device_tracker.test',NOW,(50.,5.),100)[0],'location_ready');self.assertEqual(ha_location.assess(p,'device_tracker.test',NOW,(51.,5.),100)[0],'location_outside')
+    def test_worker_never_uses_fixed_presence(self):
+        with patch.object(checkin,'run_due') as run:self.assertEqual(coordinator.execute('checkin',{'location_mode':'fixed'},self.root,NOW),'presence_required');run.assert_not_called()
+    def test_mqtt_payloads_no_secrets(self):
+        s=self.store();self.owner(s);guard(self.root,state='confirmed');a=s.list()[0];messages=list(mqtt_v1.messages(a,self.root,NOW));self.assertEqual(len(messages),8);self.assertNotIn('dummy-private-password',repr(messages));self.assertNotIn('TEST1',repr(messages))
+    def test_ui_never_renders_password(self):
+        s=self.store();self.owner(s);c=coordinator.Coordinator(s,FakePool())
+        for tab in ['home','planning','places','accounts','settings','diagnostics']:
+            self.assertNotIn(b'dummy-private-password',dashboard_v1.render(s,c,'owner',tab,'fake'))
+    def test_real_loopback_http_and_csrf(self):
+        s=self.store();c=coordinator.Coordinator(s,FakePool());server=ThreadingHTTPServer(('127.0.0.1',0),dashboard_v1.handler(s,c,'127.0.0.1'));threading.Thread(target=server.serve_forever,daemon=True).start();base=f'http://127.0.0.1:{server.server_port}/'
+        try:
+            r=requests.get(base+'?tab=accounts',timeout=3);self.assertEqual(r.status_code,200);csrf=re.search('name="csrf" value="([^"]+)"',r.text)[1]
+            form={'csrf':'wrong','action':'identity','account':'','username':'friend','password':'secret','label':'Ami','email':'friend@example.invalid'};self.assertEqual(requests.post(base,data=form,timeout=3).status_code,403);form['csrf']=csrf
+            self.assertEqual(requests.post(base,data=form,allow_redirects=False,timeout=3).status_code,303);self.assertEqual(len(s.list()),2)
+        finally:server.shutdown();server.server_close()
+    def test_process_isolation_overlapping_global_state(self):
+        with ProcessPoolExecutor(max_workers=2,mp_context=get_context('spawn')) as pool:
+            f1=pool.submit(process_probe,159820,self.tmp.name);f2=pool.submit(process_probe,159821,self.tmp.name);a,b=f1.result(20),f2.result(20)
+        self.assertNotEqual(a[0],b[0]);self.assertEqual((a[1],b[1]),(159820,159821));self.assertEqual((a[2],b[2]),(2,2))
+    def test_availability_never_prepares_cart(self):
+        s=MagicMock();session=MagicMock();session.__enter__.return_value=s
+        r=MagicMock(status_code=200,url='https://bookit.lib.uliege.be/seat/159820',text='<script>var a={seatId:159820,eid:10407,gid:2839,lid:878}</script>',content=b'x');s.get.return_value=r
+        grid=MagicMock(status_code=200,content=b'x');grid.json.return_value={'slots':[{'itemId':159820,'start':DAY+' 08:00:00','end':DAY+' 08:30:00','checksum':'fixture'}]};s.post.return_value=grid
+        day=date.fromisoformat(DAY);start=datetime.fromisoformat(DAY+'T08:00');end=datetime.fromisoformat(DAY+'T08:30');result=availability_v1.query([159820],day,start,end,lambda:session)
+        self.assertEqual(result,[{'seat':159820,'state':'free'}]);self.assertEqual(s.post.call_count,1);self.assertTrue(s.post.call_args.args[0].endswith('/spaces/availability/grid'))
+
+if __name__=='__main__':unittest.main()

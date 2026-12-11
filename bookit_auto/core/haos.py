@@ -1,90 +1,21 @@
-"""HAOS adapter for the validated Windows 0.4.5 protocol. No browser, no check-in."""
-from datetime import datetime, date, time, timedelta
+"""HAOS application: configuration, booking orchestration and lifecycle."""
+from datetime import datetime, time, timedelta
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit, urlunsplit, urlencode
-from zoneinfo import ZoneInfo
-import hashlib, json, os, re, secrets, time as clock, fcntl
+import hashlib, json, os, secrets, time as clock, fcntl
 import requests
 from cryptography.fernet import Fernet, InvalidToken
 import base64
 import app, engine, diagnostic_bookit as diag, consent_page, reservation, session_store
 from university_auth import prepare_login, complete_login, is_signed_in, AuthError
 
-TZ = ZoneInfo('Europe/Brussels')
+from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '0.7.5'
-DAY_KEYS=('monday','tuesday','wednesday','thursday','friday','saturday','sunday')
+VERSION = '1.0.0-beta.1'
 import report_web
 import scheduling, job_plan, booking_history
+from persistence import atomic, claim, exists, ensure_directory
 import seat_resolver, manual_test, threading, checkin, ha_location, mail_import
-
-def hm(s):
-    if not isinstance(s,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',s):
-        raise ValueError('invalid_time')
-    return time.fromisoformat(s)
-
-def options(raw):
-    mode=raw.get('mode','idle')
-    if mode not in ('idle','diagnostic','schedule'):raise ValueError('invalid_mode')
-    u=raw.get('username','');p=raw.get('password','')
-    if mode!='idle' and (not isinstance(u,str) or not u.strip() or not isinstance(p,str) or not p):raise ValueError('credentials_required')
-    offset=raw.get('booking_days_ahead',4)
-    if type(offset) is not int or offset not in (1,2,3,4):raise ValueError('invalid_days_ahead')
-    # Compatibility for an old raw configuration; new HAOS switches take priority.
-    if any(k in raw for k in DAY_KEYS):
-        flags=[raw.get(k,False) for k in DAY_KEYS]
-        if any(type(x) is not bool for x in flags):raise ValueError('invalid_weekdays')
-        days={i for i,x in enumerate(flags,1) if x}
-    else:
-        legacy=raw.get('weekdays',[])
-        if not isinstance(legacy,list) or any(type(d) is not int or not 1<=d<=7 for d in legacy):raise ValueError('invalid_weekdays')
-        days=set(legacy)
-    jobs=job_plan.parse(raw.get('scheduled_jobs',[]),TZ)
-    if mode=='schedule' and not days and not jobs:raise ValueError('select_days')
-    trigger=hm(raw.get('trigger','21:00'))
-    def interval(first,last,defaults,required):
-        start,end=raw.get(first,defaults[0]),raw.get(last,defaults[1])
-        if not start and not end and not required:return (None,None)
-        start,end=hm(start),hm(end)
-        if start>=end:raise ValueError('invalid_interval')
-        return start,end
-    profiles={
-        'week':interval('start','end',('',''),mode=='schedule' and bool(days & {1,2,3,4,5})),
-        'saturday':interval('saturday_start','saturday_end',('09:00','18:00'),mode=='schedule' and 6 in days),
-        'sunday':interval('sunday_start','sunday_end',('09:00','18:00'),mode=='schedule' and 7 in days),
-    }
-    ids={'seat_id':seat_resolver.seat_id(raw.get('seat_url','https://bookit.lib.uliege.be/seat/159820'))}
-    consent=raw.get('consent_reviewed',False)
-    if type(consent) is not bool:raise ValueError('invalid_consent')
-    retention=raw.get('log_retention',100)
-    if type(retention) is not int or not 10<=retention<=365:raise ValueError('invalid_log_retention')
-    mail_enabled=raw.get('mail_import_enabled',False)
-    mail_entry=raw.get('mail_entry_id','')
-    if type(mail_enabled) is not bool or not isinstance(mail_entry,str) or (mail_entry and not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',mail_entry)):raise ValueError('invalid_mail_configuration')
-    auto=raw.get('auto_checkin',False);entity=raw.get('location_entity','')
-    location_mode=raw.get('location_mode','gps')
-    if location_mode not in ('gps','fixed') or type(auto) is not bool or not isinstance(entity,str):
-        raise ValueError('invalid_location_configuration')
-    if location_mode=='gps' and ((entity and not ha_location.ENTITY.fullmatch(entity)) or (auto and not entity)):
-        raise ValueError('invalid_location_configuration')
-    fixed_latitude=ha_location.number(raw.get('fixed_latitude',0.0),-90,90)
-    fixed_longitude=ha_location.number(raw.get('fixed_longitude',0.0),-180,180)
-    if location_mode=='fixed' and auto and ha_location.distance(fixed_latitude,fixed_longitude)>ha_location.RADIUS:
-        raise ValueError('invalid_location_configuration')
-    return dict(mail_import_enabled=mail_enabled,mail_entry_id=mail_entry,auto_checkin=auto,location_entity=entity,location_mode=location_mode,fixed_latitude=fixed_latitude,fixed_longitude=fixed_longitude,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs)
-
-def interval_for(day,cfg):
-    return cfg.get('manual_interval') or cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]
-
-def atomic(path, content):
-    path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-    tmp=path.with_name(path.name+'.'+secrets.token_hex(8)+'.tmp')
-    try:
-        fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        with os.fdopen(fd,'wb') as f:f.write(content);f.flush();os.fsync(f.fileno())
-        os.replace(tmp,path)
-    finally:tmp.unlink(missing_ok=True)
 
 class Cache:
     # Encryption is derived from the configured password; no independent key file.
@@ -114,13 +45,6 @@ def target_for(now,cfg):return cfg.get('manual_day') or now.date()+timedelta(day
 def due(now,cfg):
     # No catch-up outside the chosen minute. Brussels time including DST.
     return now.hour==cfg['trigger'].hour and now.minute==cfg['trigger'].minute and target_for(now,cfg).isoweekday() in cfg['days']
-
-def claim(path):
-    path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-    try:
-        with path.open('x') as f:f.write('attempted\n');f.flush();os.fsync(f.fileno())
-        return True
-    except FileExistsError:return False
 
 def known_consent(c,page,cfg,events):
     found=consent_page.classify(page)
@@ -176,12 +100,12 @@ def choose_interval(cfg,day,transport,events,opening=None):
 
 def perform(cfg,root,events,now,live=False,opening=None):
     day=target_for(opening or now,cfg)
-    if live and (root/'bookings'/(day.isoformat()+'.json')).exists():
+    if live and exists(root/'bookings'/(day.isoformat()+'.json')):
         events.append({'test':'booking_confirmation','result':'duplicate_guard'});return
     app.select_seat(cfg['ids']['seat_id'])
     cache=Cache(root,cfg)
-    with TemporaryDirectory() as d:
-        c=diag.MemoryClient(Path(d)/'unused',load=False)
+    c=diag.MemoryClient()
+    try:
         # A fresh daily LDAP session avoids expired IdP sessions.
         # Recent successful sessions can still be reused (e.g. diagnostic just before opening).
         try:recent=0<=clock.time()-cache.path.stat().st_mtime<=3600
@@ -211,8 +135,9 @@ def perform(cfg,root,events,now,live=False,opening=None):
                         found={'seat_id':159820,'eid':10407,'gid':2839,'lid':878};source='known_default'
                     events.append({'test':'seat_discovery',**metadata,'source':source if found else 'unresolved','ids':found,'seat_id':seat})
                     if found is None:
-                        events.append({'test':'booking','result':'seat_metadata_ambiguous' if metadata.get('candidate_count',0)>1 else 'seat_metadata_unresolved'});return
+                        events.append({'test':'booking','result':'seat_metadata_ambiguous' if metadata.get('candidate_count',0)>1 else 'seat_metadata_unresolved'});continue
                     candidates.append(found)
+            if not candidates:return
             if opening is not None:
                 with scheduling.phase(events,'wait_opening'):
                     allowed=scheduling.wait_open(opening,lambda:datetime.now(TZ),sleep=clock.sleep)
@@ -254,7 +179,7 @@ def perform(cfg,root,events,now,live=False,opening=None):
         except engine.CartRefused:events.append({'test':'bookit_stop','code':'server_refused'})
         except engine.Stop:events.append({'test':'bookit_stop','code':'unexpected_structure'})
         except requests.RequestException:events.append({'test':'network','result':'error'})
-        finally:c.session.close()
+    finally:c.session.close()
 
 class PersistentEvents(list):
     """Buffered sanitized events; durable checkpoint before checkout and at finish."""
@@ -278,8 +203,8 @@ class PersistentEvents(list):
             self.write(False)
     def finish(self):
         self.write(True)
-        for p in sorted(self.path.parent.glob('*.json'),reverse=True)[self.retention:]:
-            if report_web.valid_report_name(p.name):p.unlink(missing_ok=True)
+        valid=(p for p in self.path.parent.glob('*.json') if report_web.valid_report_name(p.name))
+        for p in sorted(valid,reverse=True)[self.retention:]:p.unlink(missing_ok=True)
         print(json.dumps(self.document(True),ensure_ascii=False),flush=True)
 
 def run_once(cfg,root,now,live=False,opening=None):
@@ -310,13 +235,42 @@ def public_status(cfg,root):
             'auto_checkin':cfg['auto_checkin'],'location_entity':cfg['location_entity'],'location_mode':cfg.get('location_mode','gps'),
             'jobs':[{'at':j['at'].isoformat(),'date':j['day'].isoformat(),'start':fmt(j['start']),'end':fmt(j['end']),'seats':list(j['seats']),'state':job_plan.state(now,root,j)} for j in cfg['jobs']]}
 
+def scheduler_tick(cfg, root, gate, last_check, now=None):
+    """One serialized scheduling decision. Never wait for the gate or replay a claim."""
+    if cfg['mode']!='schedule' or not gate.acquire(False):return last_check,None
+    try:
+        now=now or datetime.now(TZ)
+        job=job_plan.active(now,cfg,root)
+        opening=scheduling.active_opening(now,cfg,root)
+        if job is not None:
+            if claim(job_plan.guard(root,job)):
+                run_once(job_plan.configuration(cfg,job),root,now,True,job['at'])
+        elif opening is not None:
+            if claim(scheduling.guard(root,opening)):
+                run_once(cfg,root,now,True,opening)
+        elif cfg['auto_checkin'] and clock.monotonic()-last_check>=30:
+            last_check=clock.monotonic()
+            result=checkin.run_due(root,cfg,now)
+            if result in ('confirmed','not_confirmed','unknown'):
+                print('Check-in : '+result,flush=True)
+            return last_check,result
+    except (OSError,ValueError):
+        print('Planification : erreur locale ou de stockage',flush=True)
+    finally:gate.release()
+    return last_check,None
+
+
 def main():
     os.umask(0o077)
     DATA.mkdir(parents=True,exist_ok=True)
-    root=DATA/'bookit';root.mkdir(mode=0o700,exist_ok=True)
-    lock=(root/'process.lock').open('a')
-    try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    except BlockingIOError:print('Une instance est déjà active.',flush=True);return
+    root=DATA/'bookit';ensure_directory(root)
+    with (root/'process.lock').open('a') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:print('Une instance est déjà active.',flush=True);return
+        serve(root)
+
+
+def serve(root):
     cfg=None
     try:cfg=options(json.loads((DATA/'options.json').read_text()))
     except (OSError,ValueError,TypeError):
@@ -335,56 +289,48 @@ def main():
         if cfg['mode']=='schedule':
             upcoming=scheduling.upcoming(now,cfg,root,limit=1)+[j['at'] for j in job_plan.upcoming(now,cfg,root)]
             if upcoming and min(t.timestamp() for t in upcoming)-now.timestamp()<600:return 'schedule_near'
-        if request['live'] and (root/'bookings'/(request['day'].isoformat()+'.json')).exists():return 'duplicate_guard'
         if not gate.acquire(False):return 'busy'
+        if request['live'] and exists(root/'bookings'/(request['day'].isoformat()+'.json')):
+            gate.release();return 'duplicate_guard'
         def worker():
             try:run_once(manual_test.configuration(cfg,request),root,datetime.now(TZ),request['live'])
+            except OSError:print('Test manuel : erreur de stockage',flush=True)
             finally:gate.release()
         try:threading.Thread(target=worker,daemon=True).start()
         except Exception:gate.release();return 'local_error'
         return 'started'
     location_status='location_not_configured' if cfg['location_mode']=='gps' and not cfg['location_entity'] else 'location_not_checked'
+    location_checked_at=None
     def location_test():
-        nonlocal location_status
+        nonlocal location_status,location_checked_at
         location_status,_=ha_location.read_source(cfg,datetime.now(TZ))
+        location_checked_at=datetime.now(TZ).isoformat()
         return location_status
     def live_checkin():
-        nonlocal location_status
+        nonlocal location_status,location_checked_at
         if not gate.acquire(False):return 'busy'
         try:
             result=checkin.run_due(root,cfg,datetime.now(TZ))
             if result.startswith('location_'):
-                location_status=result;return result
+                location_status=result;location_checked_at=datetime.now(TZ).isoformat();return result
             return 'checkin_live_'+result
         except (OSError,ValueError):return 'local_error'
         finally:gate.release()
-    def status():return {**public_status(cfg,root),'busy':gate.locked(),'location_status':location_status,**(mail.status() if mail is not None else {'mail_connection':'disabled'})}
-    report_web.start(root,status,manual_submit,location_test,live_checkin)
+    def save_code(form):
+        if not gate.acquire(False):return 'busy'
+        try:return booking_history.set_code(root,form)
+        finally:gate.release()
+    def status():return {**public_status(cfg,root),'busy':gate.locked(),'location_status':location_status,'location_checked_at':location_checked_at,**(mail.status() if mail is not None else {'mail_connection':'disabled'})}
+    report_web.start(root,status,manual_submit,location_test,live_checkin,save_code)
     print('Bookit Auto '+VERSION+' | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
     if cfg['mode']=='diagnostic':
         with gate:run_once(cfg,root,datetime.now(TZ),False)
     if cfg['mode']=='schedule':print('Planification active à '+cfg['trigger'].strftime('%H:%M')+' ; une tentative par jour sélectionné.',flush=True)
     last_check=0
     while True:
-        now=datetime.now(TZ)
-        job=job_plan.active(now,cfg,root) if cfg['mode']=='schedule' else None
-        opening=scheduling.active_opening(now,cfg) if cfg['mode']=='schedule' else None
-        if job is not None and gate.acquire(False):
-            try:
-                if claim(job_plan.guard(root,job)):run_once(job_plan.configuration(cfg,job),root,now,True,job['at'])
-            finally:gate.release()
-        elif opening is not None and gate.acquire(False):
-            try:
-                if claim(root/'attempts'/(opening.date().isoformat()+'.lock')):run_once(cfg,root,now,True,opening)
-            finally:gate.release()
-        elif cfg['mode']=='schedule' and cfg['auto_checkin'] and clock.monotonic()-last_check>=30 and gate.acquire(False):
-            try:
-                last_check=clock.monotonic()
-                result=checkin.run_due(root,cfg,now)
-                if result.startswith('location_'):location_status=result
-                if result in ('confirmed','not_confirmed','unknown'):print('Check-in : '+result,flush=True)
-            except (OSError,ValueError):print('Check-in : erreur locale',flush=True)
-            finally:gate.release()
+        last_check,result=scheduler_tick(cfg,root,gate,last_check)
+        if result and result.startswith('location_'):
+            location_status=result;location_checked_at=datetime.now(TZ).isoformat()
         clock.sleep(1 if cfg['mode']=='schedule' else 30)
 
 if __name__=='__main__':main()

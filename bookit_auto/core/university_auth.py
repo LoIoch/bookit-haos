@@ -38,6 +38,7 @@ class Client:
     def __init__(self, cookies: Path | None = None, *, load=False):
         if load:raise ValueError("Plaintext session loading disabled")
         self.session = requests.Session()
+        self.session.trust_env = False
         self.session.headers["User-Agent"] = "BookitAuto/0.7 (+local Python HTTP client)"
         self.session.cookies = MozillaCookieJar()
 

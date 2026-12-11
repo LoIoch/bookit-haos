@@ -1,0 +1,35 @@
+# 1.0.0-beta.1
+
+- Point d'entrée HAOS multi-compte ; exécuteur spawn borné à quatre processus ; priorité locale du compte principal, isolation des répertoires et sessions.
+- Configuration graphique chiffrée dans SQLite ; migration une fois en pause, gardes de soumission historiques préservées.
+- Nouveau tableau de bord, planning récurrent/ponctuel, exceptions, aperçu calendrier, favoris et consultation ponctuelle sans panier.
+- File IMAP SQLite, trois sujets reconnus, rapprochement exact avec les réservations locales, annulations affichées sans effacer les gardes.
+- Catalogue des implantations et validation de GPS réel, code manuel, liens officiels check-in/out. Le mode fixe historique est désactivé dans la nouvelle entrée de production.
+- MQTT Discovery opt-in via service Core, quatre capteurs par compte ; pas de commandes sensibles.
+- 22 tests de régression supplémentaires, benchmark synthétique, documentation et migration.
+- Limitations : pas de check-out/annulation HTTP, de remplacement de place, de plan cliquable vérifié ni de reprise des messages IMAP non reçus. Version expérimentale.
+
+# 0.8.0 — fiabilité, lisibilité, maintenance (candidat expérimental)
+
+## Fiabilité
+- Filtrage des ouvertures récurrentes déjà revendiquées ou des dates déjà soumises : elles ne monopolisent plus la boucle au détriment du check-in.
+- Décision de planification sérialisée (`scheduler_tick`), priorité ponctuelle conservée, aucun rattrapage ou rejeu automatique supplémentaire.
+- Écriture privée atomique, publication exclusive, synchronisation disque des fichiers et répertoires partagées entre cache, rapports, réservations, check-in et codes. Même format et mêmes chemins persistants. Un verrou illisible, y compris un lien cassé, reste bloquant.
+- Éditions manuelles des codes et publication IMAP coordonnées avec les opérations réelles ; import IMAP en attente en mémoire (50 confirmations maximum), aucun écrasement ni promotion d’une réservation incertaine.
+- Fenêtre de check-in calculée en minutes réelles ; les heures locales ambiguës/inexistantes sont refusées pour le check-in.
+- Configuration non objet ou identifiants de mauvais type rejetés ; ouverture/fermeture du verrou de processus structurée ; erreurs de stockage captées dans la boucle et le worker manuel.
+- Le transport SSO n’utilise plus les proxies/netrc de l’environnement. Aucun changement de vérification TLS ni de liste des destinations autorisées.
+
+## Interface
+- Trois synthèses (mode, prochaine réservation, prochain check-in), navigation, historique passé repliable, états explicites et dates de diagnostic de position.
+- Verrous illisibles visibles ; résultat négatif de check-in libellé « non confirmé » plutôt que « refusé » ; date demandée distinguée de date confirmée.
+- Affichage de l’intervalle réellement sélectionné dans les rapports ; formulaire manuel borné à J+4 et action réelle visuellement distincte.
+- Styles extraits dans `dashboard.css`, contraste clair/sombre, adaptation mobile ; aucun JavaScript ni nouvel accès externe. Téléchargements limités aux rapports JSON lisibles et bornés.
+
+## Maintenance
+- Validation des options extraite dans `configuration.py` ; réutilisation de `persistence.py` ; suppression du répertoire temporaire SSO inutilisé ; fermeture du client même lors d’une erreur de préparation.
+- Conservation de tous les tests historiques et ajout de tests de régression. Workflow CI Linux Python 3.12/3.13, audit de dépendances, compilation et vérification YAML.
+- Versions cibles : Requests 2.34.2 et cryptography 51.0.1 (correctifs postérieurs aux anciennes versions), tzdata 2026.2 (version disponible localement). BeautifulSoup et websocket-client conservés. Les deux nouvelles versions réseau/crypto n’ont pas pu être installées dans l’environnement de validation ; ne pas assimiler les résultats hors ligne à une certification de ces pins.
+- Aucun changement des clés publiques, du slug, du port, des chemins, des modes ou de la règle de soumission unique par date. Pas de migration automatique des données ni de suppression d’historique.
+
+[Historique complet des versions précédentes](bookit_auto/CHANGELOG.md). [Validation](VALIDATION.md). [Migration](MIGRATION.md).

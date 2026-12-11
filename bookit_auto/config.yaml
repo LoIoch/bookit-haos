@@ -1,5 +1,5 @@
 name: "Bookit Auto ULiège"
-version: "1.0.0-beta.2"
+version: "1.0.0-beta.3"
 slug: "bookit_auto"
 description: "Réservations ULiège multi-compte, administration locale. Version bêta."
 arch:

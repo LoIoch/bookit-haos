@@ -1,3 +1,7 @@
+# 1.0.0-beta.3
+
+- Codes visibles dans Accueil et Planning ; effacement explicite. Diagnostics IMAP, compatibilité mono-compte sans identifiant et configuration IMAP à chaud. Identifiant obligatoire pour le routage multi-compte.
+
 # 1.0.0-beta.2
 
 - Rétablissement du mode de check-in historique `fixed` dans les réglages par compte, opt-in. Coordonnées contrôlées dans le périmètre de la réservation ; mode CHU historique. Aucun changement de garde de soumission. Utiliser uniquement en présence effective.

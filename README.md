@@ -1,4 +1,4 @@
-# Bookit Auto ULiège — 1.0.0-beta.2
+# Bookit Auto ULiège — 1.0.0-beta.3
 
 Application locale Home Assistant OS (Ingress), destinée à l'administration de quelques comptes Bookit ULiège, avec l'accord de chacun des titulaires. Version candidate expérimentale : **ne pas activer sans validation sur HAOS**. L'application utilise les opérations autorisées du service, ne réserve qu'un créneau complet effectivement voulu et ne déclare pas de présence fictive.
 

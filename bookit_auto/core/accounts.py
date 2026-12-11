@@ -101,9 +101,10 @@ class Store:
         key=hmac.new(self.digest_key,json.dumps([account,payload],sort_keys=True,ensure_ascii=False).encode(),hashlib.sha256).hexdigest()
         with self.connect() as c:
             c.execute('BEGIN IMMEDIATE')
-            if c.execute('SELECT 1 FROM inbox WHERE id=?',(key,)).fetchone():return
+            if c.execute('SELECT 1 FROM inbox WHERE id=?',(key,)).fetchone():return False
             if c.execute("SELECT count(*) FROM inbox WHERE state='pending'").fetchone()[0]>=500:raise ValueError('inbox_full')
             c.execute('INSERT OR IGNORE INTO inbox(id,account,payload) VALUES(?,?,?)',(key,account,self.encrypt(payload)))
+            return True
     def pending(self,account):
         with self.connect() as c:
             rows=c.execute("SELECT id,payload FROM inbox WHERE account=? AND state='pending' ORDER BY received,id LIMIT 10",(account,)).fetchall()
@@ -113,8 +114,14 @@ class Store:
         return [self.decrypt(r['payload']) for r in rows]
     def finish_mail(self,ident,state):
         with self.connect() as c:c.execute("UPDATE inbox SET state=?,received=STRFTIME('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(state,ident))
-    def counts(self):
-        with self.connect() as c:return dict(c.execute('SELECT state,count(*) FROM inbox GROUP BY state').fetchall())
+    def counts(self,account=None):
+        with self.connect() as c:
+            if account is None:return dict(c.execute('SELECT state,count(*) FROM inbox GROUP BY state').fetchall())
+            return dict(c.execute('SELECT state,count(*) FROM inbox WHERE account=? GROUP BY state',(account,)).fetchall())
+    def imap_enabled(self):
+        explicit=self.setting('imap_enabled')
+        if explicit:return explicit=='on'
+        return bool(self.setting('imap_entry') or any(a['owner'] and a['raw'].get('mail_import_enabled') for a in self.list()))
     def catalogue(self):return libraries.validate(json.loads(self.setting('libraries',json.dumps(libraries.DEFAULT))))
     def setting(self,key,default=''):
         with self.connect() as c:r=c.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()

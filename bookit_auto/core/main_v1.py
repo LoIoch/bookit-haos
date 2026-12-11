@@ -13,8 +13,8 @@ def main():
         except (OSError,ValueError):legacy={}
         if not isinstance(legacy,dict):legacy={}
         store=accounts.Store(root,legacy);coord=coordinator.Coordinator(store)
-        entry=store.setting('imap_entry')
-        if entry:mail_v1.Listener(store,entry).start()
+        coord.mail_listener=mail_v1.Listener(store)
+        coord.mail_listener.start()
         coord.start();mqtt_v1.start(store,coord.stop)
         def stop(*_):raise KeyboardInterrupt
         signal.signal(signal.SIGTERM,stop)

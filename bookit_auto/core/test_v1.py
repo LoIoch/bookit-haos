@@ -79,6 +79,26 @@ class V1(unittest.TestCase):
         self.assertEqual(s2.pending('owner'),[]);self.assertEqual(len(s2.pending(friend)),1);self.assertEqual(s2.pending(friend)[0][1]['code'],'TEST1')
     def test_mail_wrong_entry_rejected(self):
         s=self.store();self.owner(s);l=mail_v1.Listener(s,'wrong');l.handle(event());self.assertEqual(s.counts(),{})
+    def test_legacy_imap_no_entry_after_migration(self):
+        s=self.store(raw(mail_import_enabled=True,mail_entry_id=''));l=mail_v1.Listener(s)
+        obj=event();d=obj['event']['data'];d.pop('entry_id');d['sender']='Book it <alerts@mail.libcal.com>';d['custom']={'type':'bookit_reservation','code':['TEST1'],'lieu':['Santé – CHU ROUGE-059'],'horaire':['08:00 - 22:00 lundi 14 décembre 2026']}
+        with patch.object(mail_v1,'datetime') as clock:
+            clock.now.return_value=NOW;l.handle(obj);l.handle(obj)
+            self.assertEqual(l.last,'duplicate');self.assertEqual(l.count,1);self.assertEqual(l.received,2)
+            self.assertEqual(s.pending('owner')[0][1]['code'],'TEST1')
+            s.set_setting('imap_entry','other');l.handle(obj);self.assertEqual(l.reason,'wrong_entry')
+            s.set_setting('imap_entry','');d['sender']='other@example.invalid';l.handle(obj);self.assertEqual(l.reason,'wrong_sender')
+            d['sender']='alerts@mail.libcal.com';self.friend(s);l.handle(obj);self.assertEqual(l.reason,'entry_required_multi')
+    def test_code_ui_preserves_and_explicitly_deletes(self):
+        s=self.store();self.owner(s);guard(self.root,state='confirmed');atomic(self.root/'checkin_codes'/(DAY+'.txt'),b'TEST1');c=coordinator.Coordinator(s,FakePool())
+        for tab in ('home','planning'):self.assertIn(b'TEST1',dashboard_v1.render(s,c,'owner',tab,'fake'))
+        self.assertIn(b'Import automatique IMAP',dashboard_v1.render(s,c,'owner','diagnostics','fake'))
+        f={'account':'owner','action':'code','date':DAY,'code':'','csrf':'fake'}
+        with self.assertRaises(ValueError):dashboard_v1.mutate(s,c,f)
+        self.assertEqual(haos.booking_history.read_code(self.root,DAY),'TEST1')
+        f['action']='delete_code'
+        with self.assertRaises(ValueError):dashboard_v1.mutate(s,c,f)
+        f['confirm_delete']='1';dashboard_v1.mutate(s,c,f);self.assertEqual(haos.booking_history.read_code(self.root,DAY),'')
     def test_confirmation_resolves_uncertainty_without_post(self):
         guard(self.root);self.assertEqual(mail_v1.reconcile(self.root,payload()),'applied');r=haos.booking_history.read(self.root)[0];self.assertEqual(r['state'],'confirmed');self.assertEqual(r['checkin_code'],'TEST1')
     def test_cancellation_keeps_guard_and_no_resurrection(self):

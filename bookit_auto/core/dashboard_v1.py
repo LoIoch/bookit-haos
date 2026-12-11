@@ -24,6 +24,18 @@ def header(title,desc=''):return f'<header><p class="eyebrow">BOOKIT AUTO / ULI�
 def url(account,tab='home',**extra):return './?'+urlencode({'account':account,'tab':tab,**extra})
 def form(csrf,action,ident):return '<form method="post" action="./">'+hidden('csrf',csrf)+hidden('action',action)+hidden('account',ident)
 
+def imap_panel(store,coord,ident):
+    listener=getattr(coord,'mail_listener',None)
+    status=listener.status() if listener else {}
+    counts=store.counts(ident);enabled=store.imap_enabled();entry=store.setting('imap_entry')
+    connection={'connected':'Connecté','connecting':'Connexion en cours','disconnected':'Déconnecté','no_token':'Jeton Supervisor absent'}.get(status.get('mail_connection'),'Non démarré')
+    if not enabled:connection='Désactivé'
+    elif len(store.list())>1 and not entry:connection='Identifiant requis en multi-compte'
+    result={'queued':'Ajouté à la file','duplicate':'Doublon ignoré','ignored_or_error':'Ignoré ou erreur','waiting':'En attente'}.get(status.get('mail_result'),'—')
+    reasons={'disabled':'Import désactivé','entry_required_multi':'Identifiant requis en multi-compte','wrong_entry':'Autre intégration','wrong_folder':'Autre dossier','not_initial':'Événement déjà connu','wrong_subject':'Sujet non Bookit','wrong_sender':'Expéditeur non reconnu','invalid_confirmation':'Template ou confirmation invalide','invalid_multi_message':'Format multi-compte invalide','unmapped_account':'Alias sans compte','inbox_full':'File pleine','local_error':'Erreur locale','invalid_event':'Événement invalide'}
+    last=status.get('mail_last_at') or '—';reason=reasons.get(status.get('mail_reason'),'—')
+    return '<article><h2>Import automatique IMAP</h2><p><strong>'+e(connection)+'</strong> · '+e('filtre par identifiant' if entry else 'sans identifiant (mono-compte)')+'</p><div class="fields"><p>Dernier événement : '+e(last)+'</p><p>Dernier résultat : '+e(result)+'</p><p>Motif : '+e(reason)+'</p><p>Événements depuis le démarrage : '+e(status.get('mail_received',0))+'</p><p>Ajoutés depuis le démarrage : '+e(status.get('mail_count',0))+'</p><p>Messages traités (compte) : '+e(counts.get('applied',0))+'</p><p>En attente : '+e(counts.get('pending',0))+'</p><p>À vérifier : '+e(counts.get('review',0))+'</p></div><p class="muted">Compteurs de réception globaux ; file persistante du compte sélectionné. Les événements manqués pendant un arrêt ne sont pas rejoués.</p></article>'
+
 def render(store,coord,ident,tab,csrf,notice=''):
     items=store.list();a=next((x for x in items if x['id']==ident),items[0]);ident=a['id'];root=store.root_for(ident);raw=a['raw'];now=datetime.now(configuration.TZ)
     try:cfg=accounts.validate(raw);status=haos.public_status(cfg,root)
@@ -46,17 +58,20 @@ def render(store,coord,ident,tab,csrf,notice=''):
         if current:
             cancelled=exists(root/'cancellations'/(today+'.json'));state='Annulée par e-mail' if cancelled else ('Confirmée' if current['state']=='confirmed' else 'Résultat incertain')
             parts.append(f'<h2>Place {e(seat_label(current))}</h2><p class="large">{e(current["start"])} – {e(current["end"])}</p><p>{e(state)}</p><p class="muted">Check-in : {e({"confirmed":"confirmé","unknown":"incertain","not_confirmed":"non confirmé"}.get(checkin.stored_state(root,current),"non confirmé"))}</p>')
+            parts.append('<p><strong>Code : '+e(current['checkin_code'] or 'En attente')+'</strong></p>')
             if not cancelled and current['state']=='confirmed':parts.append('<a class="button secondary" href="https://bookit.lib.uliege.be/r/checkin" target="_blank" rel="noopener noreferrer">Check-in officiel</a> <a class="button secondary" href="https://bookit.lib.uliege.be/r/checkout" target="_blank" rel="noopener noreferrer">Check-out officiel</a>')
         else:parts.append('<h2>Aucune réservation connue</h2><p>Les réservations non importées ne sont pas visibles.</p>')
         parts.append('</article><article><span class="eyebrow">AUTOMATISATION</span><h2>'+e({'idle':'En pause','schedule':'Active','diagnostic':'Diagnostic'}.get(status['mode'],'À vérifier'))+'</h2><p>'+e(result or 'En attente')+'</p><a class="button secondary" href="'+e(url(ident,'planning'))+'">Modifier le planning</a></article></div>')
         parts.append('<h2>Prochaines actions</h2><article>')
         for p in status['plans'][:10]:parts.append(f'<div class="line"><strong>{e(short_day(p["target"]))}</strong><span>{e(p["start"])} – {e(p["end"])}</span><small>{e(short_day(p["opening"][:10]))} à {e(p["opening"][11:16])} · {e(p["kind"])}</small></div>')
         if not status['plans']:parts.append('<p class="muted">Aucune action planifiée.</p>')
-        parts.append('</article><h2>Historique local</h2><article>')
+        parts.append('</article>'+imap_panel(store,coord,ident)+'<h2>Historique local</h2><article>')
         for r in history[:60]:
             state='Annulée' if exists(root/'cancellations'/(r['date']+'.json')) else {'confirmed':'Confirmée','submitted_or_unknown':'Incertaine'}.get(r['state'],'Inconnue');parts.append(f'<div class="line"><strong>{e(short_day(r["date"]))}</strong><span>{e(r["start"])} – {e(r["end"])} · {e(seat_label(r))}</span><small>{e(state)}</small></div>')
+            parts.append('<p><strong>Code : '+e(r['checkin_code'] or 'Non enregistré')+'</strong></p>')
             if r['state']=='confirmed' and state!='Annulée' and r['date']>=today:
-                parts.append(form(csrf,'code',ident)+hidden('date',r['date'])+field('code','Code reçu (laisser vide pour effacer)','',extra='maxlength="32" autocomplete="off"')+'<button class="secondary">Enregistrer le code</button></form>')
+                parts.append(form(csrf,'code',ident)+hidden('date',r['date'])+field('code','Code reçu',r['checkin_code'],extra='required maxlength="32" autocomplete="off"')+'<button class="secondary">Enregistrer le code</button></form>')
+                if r['checkin_code']:parts.append(form(csrf,'delete_code',ident)+hidden('date',r['date'])+switch('confirm_delete','Confirmer la suppression du code')+'<button class="secondary">Supprimer le code</button></form>')
         for day in booking_history.invalid_guards(root,history):parts.append(f'<p class="notice">Protection illisible : {e(day)} — aucune nouvelle réservation.</p>')
         parts.append('</article>')
     elif tab=='planning':
@@ -80,7 +95,7 @@ def render(store,coord,ident,tab,csrf,notice=''):
             elif skipped:state='Ignoré'
             elif cfg and cfg['mode']=='schedule' and d.isoweekday() in cfg['days']:state='Plan habituel'
             else:state='—'
-            parts.append('<div><small>'+e(DAYS[d.weekday()])+'</small><strong>'+e(d.strftime('%d/%m'))+'</strong><span>'+e(state)+'</span></div>')
+            parts.append('<div><small>'+e(DAYS[d.weekday()])+'</small><strong>'+e(d.strftime('%d/%m'))+'</strong><span>'+e(state)+'</span>'+('<small>Code : '+e(r['checkin_code'] or 'En attente')+'</small>' if r else '')+'</div>')
         parts.append('</div></article>')
     elif tab=='places':
         parts.append(header('Places favorites','Ordre des alternatives et plans officiels.'))
@@ -107,9 +122,10 @@ def render(store,coord,ident,tab,csrf,notice=''):
         parts.append('<article><h2>Implantations et zones GPS</h2><p class="muted">ID de bibliothèque (lid) du site officiel. Ce point définit une zone de contrôle, pas une position déclarée par l’utilisateur.</p>')
         for lid,site in store.catalogue().items():parts.append('<div class="line"><strong>'+e(site['name'])+'</strong><small>lid '+e(lid)+' · rayon '+e(site['radius'])+' m</small></div>')
         parts.append(form(csrf,'library',ident)+field('lid','Identifiant Bookit',extra='required')+field('name','Nom exact dans les e-mails',extra='required')+'<div class="fields">'+field('lat','Latitude du site',kind='number',extra='step="any" required')+field('lon','Longitude du site',kind='number',extra='step="any" required')+field('radius','Rayon (m)',120,'number','min="25" max="500" required')+'</div><button>Ajouter / mettre à jour</button></form></article>')
-        parts.append('<article><h2>Boîte centralisée & MQTT</h2>'+form(csrf,'settings',ident)+field('entry','Identifiant de l’intégration IMAP dédiée',store.setting('imap_entry'))+switch('mqtt','Publier les capteurs MQTT',store.setting('mqtt')=='on')+'<p class="muted">L’IMAP nécessite un redémarrage après modification. Utiliser le template fourni et une boîte dédiée de confiance.</p><button>Enregistrer</button></form><p>File IMAP : '+e(store.counts())+'</p></article>')
+        parts.append('<article><h2>Boîte centralisée & MQTT</h2>'+form(csrf,'settings',ident)+switch('imap_enabled','Activer l’import IMAP',store.imap_enabled())+field('entry','Identifiant IMAP (facultatif en mono-compte)',store.setting('imap_entry'))+switch('mqtt','Publier les capteurs MQTT',store.setting('mqtt')=='on')+'<p class="muted">Sans identifiant : ancien template et expéditeur officiel, un seul compte. En multi-compte : identifiant et alias requis. Réglages appliqués sans redémarrage.</p><button>Enregistrer</button></form></article>'+imap_panel(store,coord,ident))
     else:
         parts.append(header('Diagnostics','Rapports et temps de réponse — aucune donnée de session.'))
+        parts.append(imap_panel(store,coord,ident))
         for p in sorted((root/'reports').glob('*.json'),reverse=True)[:30]:
             if not report_web.valid_report_name(p.name):continue
             r=report_web.read_report(p)
@@ -139,7 +155,7 @@ def mutate(store,coord,f):
     if action=='settings':
         entry=f.get('entry','').strip()
         if entry and not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',entry):raise ValueError('entry')
-        store.set_setting('imap_entry',entry);store.set_setting('mqtt','on' if f.get('mqtt')=='1' else 'off');return ident,'settings'
+        store.set_setting('imap_entry',entry);store.set_setting('imap_enabled','on' if f.get('imap_enabled')=='1' else 'off');store.set_setting('mqtt','on' if f.get('mqtt')=='1' else 'off');return ident,'settings'
     if action=='plan':
         for k in ('mode','seat_url','start','end','saturday_start','saturday_end','sunday_start','sunday_end','trigger'):raw[k]=f[k]
         raw.update({k:f.get(k)=='1' for k in configuration.DAY_KEYS});raw['booking_days_ahead']=int(f['booking_days_ahead']);raw['favorites']=[s.strip() for s in f.get('favorites','').split(',') if s.strip()]
@@ -166,10 +182,16 @@ def mutate(store,coord,f):
         raw.update(location_mode=source,location_entity=f.get('location_entity',''),auto_checkin=f.get('auto_checkin')=='1')
         if source=='fixed':raw.update(fixed_latitude=float(f['fixed_latitude']),fixed_longitude=float(f['fixed_longitude']))
         raw.pop('migration_notice',None);tab='settings'
-    elif action=='code':
+    elif action in ('code','delete_code'):
         with coord.lock:
             if ident in coord.active:raise ValueError('account_busy')
-            booking_history.set_code(store.root_for(ident),{k:[f[k]] for k in ('csrf','date','code')})
+            if action=='delete_code':
+                if f.get('confirm_delete')!='1':raise ValueError('confirm_delete')
+                code=''
+            else:
+                code=f['code'].strip()
+                if not code:raise ValueError('empty_code')
+            booking_history.set_code(store.root_for(ident),{'csrf':[f['csrf']],'date':[f['date']],'code':[code]})
         return ident,'home'
     else:raise ValueError('action')
     coord.save(ident,a['label'],a['email'] or '',raw);return ident,tab

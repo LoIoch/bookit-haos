@@ -36,27 +36,39 @@ def parse(data,entry):
     return account,dict(kind=kind,day=day.isoformat(),start=start.strftime('%H:%M'),end=end.strftime('%H:%M'),label=label,code=code,library=library)
 
 class Listener(mail_import.Listener):
-    def __init__(self,store,entry):
-        super().__init__(store.root,None,entry);self.store_db=store
+    def __init__(self,store,entry=None):
+        super().__init__(store.root,None,entry or '');self.store_db=store;self.live_config=entry is None
     def process_pending(self):pass # durable inbox is drained by the account coordinator
     def handle(self,obj):
         event=obj.get('event')
         if obj.get('type')!='event' or obj.get('id')!=1 or not isinstance(event,dict) or event.get('event_type')!='imap_content':return
+        self.received+=1;self.last_at=datetime.now(mail_import.TZ).isoformat(timespec='seconds');self.reason=None
         try:
             data=event.get('data');rows=self.store_db.list()
+            entry=self.store_db.setting('imap_entry') if self.live_config else self.entry_id
+            if self.live_config and not self.store_db.imap_enabled():raise ValueError('disabled')
+            if len(rows)>1 and not entry:raise ValueError('entry_required_multi')
+            if not isinstance(data,dict):raise ValueError('invalid_event')
+            if entry and data.get('entry_id')!=entry:raise ValueError('wrong_entry')
             try:
-                email,payload=parse(data,self.entry_id)
+                email,payload=parse(data,entry)
                 account=next((a['id'] for a in rows if a['email']==email),None)
             except ValueError:
-                # Explicit migrated single-account direct mailbox only; never attribute anonymous forwarded mail.
-                if len(rows)!=1 or self.entry_id!=self.store_db.setting('legacy_mail_entry') or not isinstance(data,dict) or data.get('entry_id')!=self.entry_id:raise
-                if parseaddr(str(data.get('sender','')))[1].casefold()!='alerts@mail.libcal.com':raise
+                # Legacy direct confirmations: optional entry filter for owner only.
+                if len(rows)!=1:raise ValueError('invalid_multi_message')
+                reason=mail_import.filter_reason(data,entry)
+                if reason:raise ValueError(reason)
+                if parseaddr(str(data.get('sender','')))[1].casefold()!='alerts@mail.libcal.com':raise ValueError('wrong_sender')
                 old=mail_import.parse_event(data,datetime.now(mail_import.TZ).date())
-                if old is None:raise
+                if old is None:raise ValueError('invalid_confirmation')
                 account='owner';payload={**asdict(old),'kind':'confirmation','library':'Santé – CHU'}
             if account is None:raise ValueError('unmapped_account')
-            self.store_db.enqueue(account,payload);self.last='queued'
-        except (ValueError,TypeError,KeyError,OSError,sqlite3.Error):self.last='ignored_or_error'
+            if self.store_db.enqueue(account,payload):self.count+=1;self.last='queued'
+            else:self.last='duplicate'
+        except (ValueError,TypeError,KeyError,OverflowError,OSError,sqlite3.Error) as exc:
+            self.last='ignored_or_error'
+            known={'disabled','entry_required_multi','invalid_event','wrong_entry','invalid_multi_message','wrong_folder','not_initial','wrong_subject','wrong_sender','invalid_confirmation','unmapped_account','inbox_full'}
+            self.reason=str(exc) if isinstance(exc,ValueError) and str(exc) in known else 'local_error'
 
 
 def normalized(s):return ' '.join(s.casefold().replace('–','-').split())
@@ -67,7 +79,7 @@ def reconcile(root,msg,resolve=None,catalogue=None):
     if len(candidates)!=1:return 'review' if msg['day']<datetime.now(mail_import.TZ).date().isoformat() else 'pending'
     row=candidates[0];site=libraries.location(row,catalogue or libraries.DEFAULT)
     if site is None or normalized(site['name'])!=normalized(msg.get('library','')):return 'review'
-    lid=row.get('lid') or (878 if row['seat_id']==159820 else None)
+    lid=row.get('lid') or (878 if row['seat_id'] in mail_import.KNOWN else None)
     label=resolve(row['seat_id']) if resolve is not None else public_label(row['seat_id'],lid)
     if label!=msg['label']:return 'pending' if label is None else 'review'
     day=msg['day'];cancel=root/'cancellations'/(day+'.json')

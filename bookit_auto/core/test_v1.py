@@ -69,6 +69,25 @@ class V1(unittest.TestCase):
         s=self.store();self.owner(s);friend=self.friend(s,159820);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
         self.assertEqual(len(pool.calls),1);self.assertFalse((s.root_for(friend)/'attempts'/'2026-12-10.lock').exists())
         pool.calls[0][1].set_result(None);c.tick(NOW);self.assertEqual(len(pool.calls),2)
+        dispatch=pool.calls[1][0][2]['dispatch_diagnostic']
+        self.assertEqual(dispatch['waits'][0]['reason'],'internal_conflict')
+        self.assertEqual(dispatch['waits'][0]['observations'],1)
+    def test_account_busy_wait_and_tick_times_recorded(self):
+        s=self.store();self.owner(s);friend=self.friend(s);pool=FakePool();c=coordinator.Coordinator(s,pool)
+        mail=Future();c.active[friend]=(mail,'mail',None)
+        c.tick(NOW);c.tick(NOW+timedelta(seconds=1))
+        self.assertEqual(len(pool.calls),1)
+        mail.set_result([]);c.tick(NOW+timedelta(seconds=2))
+        self.assertEqual(len(pool.calls),2)
+        dispatch=pool.calls[1][0][2]['dispatch_diagnostic']
+        self.assertEqual(dispatch['tick_at'],(NOW+timedelta(seconds=2)).isoformat())
+        self.assertEqual(dispatch['previous_tick_at'],(NOW+timedelta(seconds=1)).isoformat())
+        self.assertEqual(dispatch['waits'][0]['reason'],'account_busy')
+        self.assertEqual(dispatch['waits'][0]['active_kind'],'mail')
+        # The number of active workers can change between observations, and is part of the trace.
+        self.assertEqual(sum(r['observations'] for r in dispatch['waits']),2)
+        self.assertNotIn('password',json.dumps(dispatch))
+        self.assertNotIn(friend,json.dumps(dispatch))
     def test_confirmed_seat_stays_blocked_for_friend(self):
         s=self.store();self.owner(s);friend=self.friend(s,159820);guard(s.root_for('owner'),state='confirmed');pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW);self.assertEqual(len(pool.calls),0)
     def test_skip_date_no_claim(self):

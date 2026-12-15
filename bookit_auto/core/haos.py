@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.6'
+VERSION = '1.0.0-beta.7'
 import report_web
 import scheduling, job_plan, booking_history
 from persistence import atomic, claim, exists, ensure_directory
@@ -206,7 +206,10 @@ class PersistentEvents(list):
         print(json.dumps(self.document(True),ensure_ascii=False),flush=True)
 
 def run_once(cfg,root,now,live=False,opening=None):
+    worker_started=datetime.now(TZ).isoformat()
     events=PersistentEvents(root,now,live,cfg['retention'])
+    if 'dispatch_diagnostic' in cfg:
+        events.append({'test':'worker_dispatch',**cfg['dispatch_diagnostic'],'worker_started_at':worker_started})
     if 'job_id' in cfg:events.append({'test':'scheduled_job','id':cfg['job_id']})
     elif 'manual_day' in cfg:events.append({'test':'manual_test','real':live})
     day=target_for(opening or now,cfg);start,end=interval_for(day,cfg)

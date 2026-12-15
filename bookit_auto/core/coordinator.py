@@ -47,7 +47,7 @@ def candidate_filter(cfg,opening,blocked):
 class Coordinator:
     def __init__(self,store,executor=None):
         self.store=store;self.pool=executor or ProcessPoolExecutor(max_workers=MAX_WORKERS,mp_context=get_context('spawn'))
-        self.lock=threading.RLock();self.active={};self.last_check={};self.last_mail={};self.diagnostics=set();self.results={};self.stop=threading.Event();self.last_availability=-1000
+        self.lock=threading.RLock();self.active={};self.last_check={};self.last_mail={};self.diagnostics=set();self.results={};self.stop=threading.Event();self.last_availability=-1000;self.booking_waits={};self.previous_tick=None
     def save(self,*args):
         with self.lock:
             if args[0] in self.active:raise ValueError('account_busy')
@@ -67,12 +67,26 @@ class Coordinator:
                 if cfg['auto_checkin'] and any(checkin.eligibility(r,now)=='awaiting_presence' for r in booking_history.read(root,since=now.date().isoformat())):raise ValueError('checkin_near')
             self.last_availability=time.monotonic()
             self.launch(ident,'availability',cfg,now,pending=(day,datetime.combine(day,start),datetime.combine(day,end),cfg['candidate_seats']))
+    def record_booking_wait(self,ident,opening,now,reason,active_kind=None):
+        key=opening.isoformat()
+        state=self.booking_waits.get(ident)
+        if state is None or state['opening']!=key:
+            state={'opening':key,'waits':[]};self.booking_waits[ident]=state
+        event={'at':now.isoformat(),'reason':reason,'workers_active':len(self.active)}
+        if active_kind is not None:event['active_kind']=active_kind
+        waits=state['waits']
+        # One record for each change of reason, count consecutive observations.
+        condition={k:v for k,v in event.items() if k!='at'}
+        if waits and all(waits[-1].get(k)==v for k,v in condition.items()) and waits[-1].get('active_kind')==event.get('active_kind'):
+            waits[-1]['last_at']=now.isoformat();waits[-1]['observations']+=1
+        elif len(waits)<120:waits.append({**event,'observations':1,'last_at':now.isoformat()})
     def launch(self,ident,kind,cfg,now,opening=None,pending=(),request=None):
         future=self.pool.submit(execute,kind,cfg,self.store.root_for(ident),now,opening,pending)
         self.active[ident]=(future,kind,request)
     def tick(self,now=None):
         now=now or datetime.now(accounts.configuration.TZ);mono=time.monotonic()
         with self.lock:
+            previous_tick=self.previous_tick;self.previous_tick=now
             for ident,(f,kind,req) in list(self.active.items()):
                 if not f.done():continue
                 try:
@@ -95,19 +109,31 @@ class Coordinator:
             # If no non-conflicting seat, wait within the existing opening window; do not consume claim.
             for a,cfg,root in valid:
                 ident=a['id'];plan=intent(cfg,root,now)
-                if not plan:continue
+                if not plan:
+                    self.booking_waits.pop(ident,None)
+                    continue
                 planned,opening,guard=plan
                 if ident in self.active:
+                    self.record_booking_wait(ident,opening,now,'account_busy',self.active[ident][1])
                     occupied.append((ident,wanted(planned,opening)));continue
                 blockers=[x for owner,x in occupied if owner!=ident]
                 blockers += [r for owner,(_,_,r) in self.active.items() if owner!=ident and r is not None]
                 filtered=candidate_filter(planned,opening,blockers)
                 if filtered is None:
+                    self.record_booking_wait(ident,opening,now,'internal_conflict')
                     self.results[ident]='waiting_internal_conflict';continue
                 req=wanted(filtered,opening)
                 occupied.append((ident,req))
-                if len(self.active)>=MAX_WORKERS:continue
+                if len(self.active)>=MAX_WORKERS:
+                    self.record_booking_wait(ident,opening,now,'worker_capacity')
+                    continue
                 if claim(guard):
+                    wait=self.booking_waits.pop(ident,None)
+                    filtered={**filtered,'dispatch_diagnostic':{
+                        'tick_at':now.isoformat(),'previous_tick_at':previous_tick.isoformat() if previous_tick else None,'submitted_at':datetime.now(accounts.configuration.TZ).isoformat(),
+                        'workers_active_before_submit':len(self.active),
+                        'waits':wait['waits'] if wait and wait['opening']==opening.isoformat() else [],
+                    }}
                     try:self.launch(ident,'booking',filtered,now,opening,request=req)
                     except Exception:self.results[ident]='worker_unavailable_claim_preserved'
             # Other work never occupies a booking worker during preparation for that account.

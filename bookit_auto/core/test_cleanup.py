@@ -86,9 +86,9 @@ class CartDiagnosticTest(unittest.TestCase):
             ({'bookings':[self.row]},'cart_end_mismatch'),
             ({'bookings':[{**self.row,'end':self.end.isoformat(),'checksum':''}]},'cart_missing_fields'),
             ({'bookings':[{**self.row,'end':self.end.isoformat(),'seat_id':159999}]},'cart_seat_mismatch'),
-            ({'error':'PRIVATE_SERVER_MESSAGE'},'server_refused'),
-            ({'limitIssues':['PRIVATE_LIMIT']},'booking_limit'),
-            (['PRIVATE_INVALID_SHAPE'],'invalid_json_structure'),
+            ({'error':'Créneau indisponible'},'server_refused'),
+            ({'limitIssues':['Limite atteinte']},'booking_limit'),
+            (['réponse incorrecte'],'invalid_json_structure'),
         ]:
             with self.subTest(code=code):
                 self.events.clear();self.client.call.reset_mock();self.responses({'bookings':[self.row]},response)
@@ -108,3 +108,35 @@ class CartDiagnosticTest(unittest.TestCase):
     def test_snapshot_only_allowlisted_metadata(self):
         data={'kind':'cart_response','cart_step':'update','bookings_is_list':True,'booking_count':1,'booking_fields_present':['checksum','username','PRIVATE_FIELD'],'start':'PRIVATE_DATE','end':'2026-12-19 10:00','error':'PRIVATE_SERVER_MESSAGE','checksum':'PRIVATE_CHECKSUM'}
         self.assertEqual(telemetry.filter_event(data),{'kind':'cart_response','cart_step':'update','bookings_is_list':True,'booking_count':1,'booking_fields_present':['checksum'],'end':'2026-12-19 10:00'})
+
+
+class PublicApiTraceTest(unittest.TestCase):
+    def test_refusal_retains_unknown_fields_and_text_without_tokens(self):
+        from diagnostic_bookit import MetadataLog
+        events=[];log=MetadataLog(events)
+        log.write('api_exchange',path='/spaces/availability/booking/add',status=200,format='json',
+            request={'update[id]':'PRIVATE_CART_ID','update[checksum]':'PRIVATE_CHECKSUM','update[end]':'2026-12-19 18:00:00','seat_id':159821},
+            response={'unexpectedField':{'error':'La fin a été modifiée','errorCode':'INVALID_END','unexpectedFlag':True},
+                      'bookings':[{'start':'2026-12-19 09:00:00','end':'2026-12-19 17:00:00','checksum':'PRIVATE_CHECKSUM'}],
+                      'sessionId':'PRIVATE_SESSION','message':'Contact a@example.invalid'})
+        event=events[0]
+        self.assertEqual(event['response']['unexpectedField']['error'],'La fin a été modifiée')
+        self.assertEqual(event['response']['unexpectedField']['errorCode'],'INVALID_END')
+        self.assertEqual(event['response']['bookings'][0]['end'],'2026-12-19 17:00:00')
+        self.assertEqual(event['request']['seat_id'],159821)
+        self.assertNotIn('PRIVATE_',json.dumps(events));self.assertNotIn('a@example.invalid',json.dumps(events))
+        log.write('api_exchange',path='/simplesaml/login',request={'password':'NEVER'},response='NEVER',format='json')
+        self.assertEqual(len(events),1)
+    def test_non_json_no_hidden_form_values(self):
+        row=telemetry.filter_event({'kind':'api_exchange','path':'/spaces/availability/booking/add','format':'non_json',
+            'response':'<html><body><h1>Service indisponible</h1><form><input value="PRIVATE_PASSWORD"><div>PRIVATE_FORM</div></form><script>PRIVATE_SCRIPT</script><div hidden>PRIVATE_HIDDEN</div></body></html>'})
+        self.assertIn('Service indisponible',row['response'])
+        self.assertNotIn('PRIVATE_',json.dumps(row))
+    def test_grid_capture_limit_does_not_consume_cart_budget(self):
+        from diagnostic_bookit import MetadataLog
+        events=[];log=MetadataLog(events)
+        log.api_budget['/spaces/availability/grid']=1
+        log.write('api_exchange',path='/spaces/availability/grid',format='json',response={'slots':[]})
+        log.write('api_exchange',path='/spaces/availability/booking/add',format='json',response={'error':'Le panier est vide'})
+        self.assertEqual(events[0]['capture_limit'],'per_run_budget')
+        self.assertEqual(events[1]['response'],{'error':'Le panier est vide'})

@@ -1,3 +1,7 @@
+# 1.0.0-beta.7
+
+- Journal enrichi des requêtes/réponses JSON publiques de disponibilité, panier et durée, avec masquage des secrets et limites distinctes par type. Aucun corps d’authentification SSO. Motifs des attentes du coordinateur et timestamps de soumission/démarrage des travailleurs. Aucun changement de la logique de réservation.
+
 # 1.0.0-beta.6
 
 - Diagnostics précis des réponses du panier (ajout, durée, mise à jour), raison de validation et structure limitée sans valeurs sensibles. Le protocole, les contrôles de disponibilité et la soumission unique restent inchangés.

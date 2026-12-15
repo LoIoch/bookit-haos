@@ -1,5 +1,6 @@
 """Bookit transport: only the verified API and SAML relay; no final checkout."""
 from urllib.parse import urlsplit, urljoin
+import json
 from bs4 import BeautifulSoup
 import app
 from telemetry import filter_event, trace_response
@@ -9,10 +10,18 @@ PUBLIC_API = {'/spaces/availability/grid', '/spaces/availability/booking/add', '
 SAML_PAIRS = {('idp.uliege.be','idp-fed.uliege.be'), ('idp.uliege.be','eu.libauth.com'), ('idp-fed.uliege.be','eu.libauth.com'), ('idp-fed.uliege.be','bookit.lib.uliege.be')}
 
 class MetadataLog:
-    def __init__(self, events): self.events = events
+    def __init__(self, events):
+        self.events=events
+        self.api_budget={'/spaces/availability/grid':512*1024,'/spaces/availability/booking/add':1024*1024,'/ajax/space/times':512*1024}
     def write(self, kind, **data):
-        item = filter_event({'kind':kind, **data})
-        if item: self.events.append(item)
+        item=filter_event({'kind':kind, **data})
+        if item and kind=='api_exchange':
+            path=item['path'];size=len(json.dumps(item,ensure_ascii=False,indent=2).encode())
+            if size>self.api_budget[path]:
+                item={k:item[k] for k in ('kind','path','status','format') if k in item}
+                item['capture_limit']='per_run_budget'
+            else:self.api_budget[path]-=size
+        if item:self.events.append(item)
 
 class BookitDryRun:
     def __init__(self, session, events):
@@ -50,7 +59,12 @@ class BookitDryRun:
                 if r.status_code==303 or (method=='POST' and r.status_code in (301,302)):
                     method,data,form_source='GET',None,None
                 url=dest;ajax=False;continue
-            if r.status_code>=400: raise app.ProtocolError('http_error','Erreur HTTP')
+            if r.status_code>=400:
+                if ajax and p.path in PUBLIC_API:
+                    try:body=r.json();kind='json'
+                    except ValueError:body=r.text[:32768];kind='non_json'
+                    self.log.write('api_exchange',path=p.path,request=dict(data or []),response=body,status=r.status_code,format=kind)
+                raise app.ProtocolError('http_error','Erreur HTTP')
             return r
         raise app.ProtocolError('redirect_limit','Trop de redirections')
 

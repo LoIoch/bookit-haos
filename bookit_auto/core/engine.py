@@ -44,7 +44,10 @@ def short(v):return timestamp(v).strftime('%Y-%m-%d %H:%M')
 def post_json(a,c,path,data):
     r=c.call('POST',a.BASE+path,list(data.items()),ajax=True)
     try: j=r.json()
-    except ValueError: raise Stop('Réponse JSON attendue, absente','invalid_json') from None
+    except ValueError:
+        c.log.write('api_exchange',path=path,request=data,response=r.text[:32768],status=r.status_code,format='non_json')
+        raise Stop('Réponse JSON attendue, absente','invalid_json') from None
+    c.log.write('api_exchange',path=path,request=data,response=j,status=getattr(r,'status_code',None),format='json')
     require(isinstance(j,dict),'Structure JSON inattendue','invalid_json_structure')
     return j
 

@@ -1,3 +1,11 @@
+# 1.0.0-beta.11
+
+- Calendrier central : ajustements par date, anciennes demandes programmées, états des reprises, codes et liens officiels ; semaine habituelle repliable, favoris séparés. Pas de nouvelle programmation ponctuelle à une heure de lancement dans l’interface.
+- Réservation réelle immédiate sur une date ouverte, même en pause, avec vérification de la fenêtre J+4 à 21 h, de l’intervalle, du consentement et des gardes. Journal local durable et mêmes reprises bornées ; retrait possible d'une demande en attente, pas d'une réservation déjà envoyée. Les réglages existants sont conservés.
+- Panier : après une erreur et un état de grille occupé/en attente pour une place précédemment sélectionnée, possibilité de blocage temporaire propre au panier, non confirmée. Reprise bornée, pas de réutilisation d'anciens paniers et pas de deuxième confirmation. Journal conservé même après interruption.
+- Accueil avec états des demandes dans les sept prochains jours, diagnostics de réception IMAP dans Diagnostics. Les modifications/annulations réelles et le check-out restent sur Bookit.
+- Tests hors ligne supplémentaires. Validation sur HAOS et inspection visuelle réelle restent à effectuer.
+
 # 1.0.0-beta.10
 
 - Reprise complète persistante après anomalie temporaire ou interruption avant la confirmation : jusqu’à trois cycles (initial, +30 s, +60 s), fenêtre bornée à cinq minutes. Le verrou de planification devient un journal durable sans secrets ; les anciens verrous ne sont jamais rejoués. Remplacement d’un pool de processus défaillant et récupération après redémarrage dans la fenêtre. La soumission définitive reste strictement unique.

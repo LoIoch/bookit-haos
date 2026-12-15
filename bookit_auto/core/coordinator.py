@@ -65,6 +65,23 @@ class Coordinator:
             account=next(a for a in self.store.list() if a['id']==ident)
             recovery.cancel_changed(self.store.root_for(ident),accounts.validate(account['raw']),datetime.now(accounts.configuration.TZ))
             return ident
+    def book_now(self,ident,day,start,end,seats='',now=None):
+        now=now or datetime.now(accounts.configuration.TZ)
+        with self.lock:
+            a=next((x for x in self.store.list() if x['id']==ident),None)
+            if a is None:raise ValueError('account')
+            cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
+            if ident in self.active:raise ValueError('account_busy')
+            if recovery.pending(cfg,root,now):raise ValueError('recovery_near')
+            if intent(cfg,root,now):raise ValueError('schedule_near')
+            if cfg['mode']=='schedule':
+                openings=scheduling.upcoming(now,cfg,root,limit=1)+[j['at'] for j in job_plan.upcoming(now,cfg,root)]
+                if openings and min(t.timestamp() for t in openings)-now.timestamp()<recovery.WINDOW:raise ValueError('schedule_near')
+            return recovery.queue_instant(cfg,root,now,day,start,end,seats)
+    def cancel_now(self,ident,day):
+        with self.lock:
+            if ident in self.active:raise ValueError('account_busy')
+            return recovery.cancel_instant(self.store.root_for(ident),datetime.now(accounts.configuration.TZ),day)
     def availability(self,ident,day,start,end):
         from datetime import date,time as daytime,timedelta
         now=datetime.now(accounts.configuration.TZ);day=date.fromisoformat(day);start=daytime.fromisoformat(start);end=daytime.fromisoformat(end)

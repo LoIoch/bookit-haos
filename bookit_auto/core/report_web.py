@@ -33,7 +33,7 @@ FAILURES.update({
 })
 CYCLE_LABELS={
     'confirmed':'Réservation confirmée','submission_unknown':'Confirmation incertaine — vérifier Bookit',
-    'occupied':'Toutes les places demandées vérifiées sont occupées','pending':'Créneau temporairement en attente',
+    'occupied':'Toutes les places demandées vérifiées sont occupées','hold_unverified':'Blocage temporaire possible de notre propre panier — origine non vérifiée','pending':'Créneau temporairement en attente',
     'availability_unverified':'Disponibilités non vérifiables ou créneau incomplet',
     'temporary_error':'Incident temporaire','worker_interrupted':'Processus interrompu avant résultat',
     'opening_window_missed':'Fenêtre initiale dépassée','retry_exhausted':'Reprises épuisées — réservation non confirmée',
@@ -137,7 +137,7 @@ def summarize(report):
         finish=result.get('elapsed_ms') if result.get('result')=='confirmed' else report['duration_ms']
         if type(finish) in (int,float):after_open=max(0,finish-opened['elapsed_ms']+max(0,opened.get('delay_ms',0)))
     manual=next((e for e in events if e.get('test')=='manual_test'),None)
-    execution=('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
+    execution='Réservation immédiate' if any(e.get('test')=='immediate_booking' for e in events) else ('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
     chosen=next((e for e in reversed(events) if e.get('test')=='selected_slot'),{})
     return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots,'incidents':incidents,'retries':sum(1 for e in events if e.get('test') in ('preparation_retry','grid_retry'))+max(0,run.get('cycle',1)-1)}
 

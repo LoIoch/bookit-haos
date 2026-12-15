@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.10'
+VERSION = '1.0.0-beta.11'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -98,12 +98,16 @@ def choose_interval(cfg,day,transport,events,opening=None):
         if not scheduling.retry_allowed(opening,datetime.now(TZ),0):break
     overlap=[r['state'] for r in rows if start is not None and end is not None and datetime.fromisoformat(r['start'])<end and start<datetime.fromisoformat(r['end'])]
     reason='occupied' if 'reserved' in overlap else 'pending' if 'pending' in overlap else 'availability_unverified'
-    events.append({'test':'candidate_result','seat_id':cfg['ids']['seat_id'],'result':reason})
+    seat=cfg['ids']['seat_id']
+    possible_own_hold=seat in cfg.get('recovery_cart_seats',()) or any(e.get('test')=='selected_slot' and e.get('date')==day.isoformat() and e.get('seat_id')==seat for e in events)
+    if possible_own_hold and reason in ('occupied','pending'):reason='hold_unverified'
+    events.append({'test':'candidate_result','seat_id':seat,'result':reason})
     events.append({'test':'booking','result':'requested_interval_unavailable' if slots else 'unavailable'})
     return None
 
 # Restart preparation only, never submission or SAML relays. A fresh grid supplies
-# fresh checksums; pending/reserved slots and explicit refusals remain authoritative.
+# fresh checksums; ambiguous temporary holds are never treated as proof of competing bookings.
+# Explicit refusals remain authoritative.
 RECOVERABLE_CART_CODES=frozenset(('invalid_json','invalid_json_structure','invalid_timestamp',
     'cart_invalid_bookings','cart_missing_fields','cart_end_mismatch','cart_invalid_duration_options','grid_missing_slots','grid_invalid_slot'))
 PREPARATION_RETRY_DELAYS=(2,4)
@@ -331,6 +335,7 @@ def cycle_outcome(events,root,day,expected_seats=None):
         states=set(candidates.values())
         if states=={'occupied'}:return 'occupied' if expected_seats is None or set(expected_seats)<=set(candidates) else 'availability_unverified'
         if 'temporary_error' in states:return 'temporary_error'
+        if 'hold_unverified' in states:return 'hold_unverified'
         if 'pending' in states:return 'pending'
         if 'availability_unverified' in states:return 'availability_unverified'
         if 'unsafe_response' in states:return 'unsafe_response'
@@ -343,6 +348,7 @@ def run_once(cfg,root,now,live=False,opening=None):
         events.append({'test':'worker_dispatch',**cfg['dispatch_diagnostic'],'worker_started_at':worker_started})
     if 'recovery_cycle' in cfg:events.append({'test':'recovery_cycle','cycle':cfg['recovery_cycle'],'previous_reason':cfg.get('recovery_previous_reason')})
     if 'job_id' in cfg:events.append({'test':'scheduled_job','id':cfg['job_id']})
+    elif cfg.get('immediate'):events.append({'test':'immediate_booking','real':live})
     elif 'manual_day' in cfg:events.append({'test':'manual_test','real':live})
     day=target_for(opening or now,cfg);start,end=interval_for(day,cfg)
     events.append({'test':'run_started','target_date':day.isoformat(),'opening':opening.isoformat() if opening else None,'seat_id':cfg['ids']['seat_id'],'start':start.strftime('%H:%M') if start else None,'end':end.strftime('%H:%M') if end else None})
@@ -352,7 +358,7 @@ def run_once(cfg,root,now,live=False,opening=None):
         journal=recovery.read(Path(cfg['recovery_path'])) if cfg.get('recovery_path') else None
         outcome=cycle_outcome(events,root,day,journal['intent']['seats'] if journal else None) if live else 'unavailable'
         if live and cfg.get('recovery_path'):
-            row=recovery.finish(Path(cfg['recovery_path']),root,outcome,datetime.now(TZ))
+            row=recovery.finish(Path(cfg['recovery_path']),root,outcome,datetime.now(TZ),cart_seats=[e['seat_id'] for e in events if e.get('test')=='selected_slot'])
             if row:
                 events.append({'test':'cycle_result','result':outcome,'cycle':row['cycle'],'state':row['state'],'reason':row['reason'],'last_reason':row.get('last_reason'),'next_at':row['due_at'] if row['state']=='waiting' else None})
                 outcome=row['reason']

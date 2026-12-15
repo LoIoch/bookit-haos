@@ -1,21 +1,21 @@
-"""Durable, bounded full-process recovery for an already authorised scheduled booking.
+"""Durable, bounded full-process recovery for an already authorised scheduled or immediate booking.
 
-Reuse the scheduling claim itself as the journal. Legacy/invalid claims are never
+Reuse the scheduling claim itself as the journal; explicit immediate intents have their own journal. Legacy/invalid claims are never
 replayed. The separate date-level submission guard is always authoritative.
 No credentials, session tokens or cart checksums are persisted here.
 """
 from datetime import datetime,timedelta,date,time
 import re
 import json,secrets
-import configuration,job_plan,scheduling
+import configuration,job_plan,scheduling,seat_resolver
 from persistence import atomic,claim,exists
 
 DELAYS=(30,60)
 MAX_CYCLES=1+len(DELAYS)
 WINDOW=300
-RETRYABLE={'temporary_error','availability_unverified','pending','worker_interrupted','opening_window_missed','local_error'}
+RETRYABLE={'temporary_error','availability_unverified','pending','worker_interrupted','opening_window_missed','local_error','hold_unverified'}
 RESULTS=RETRYABLE|{'confirmed','submission_unknown','occupied','refused','auth_required','unsafe_response','storage_error','unavailable','expired','configuration_changed','cancelled','retry_exhausted'}
-STATES={'running','waiting','finished'}
+STATES={'queued','running','waiting','finished'}
 
 def identity(cfg,opening):
     day=cfg.get('manual_day') or scheduling.target(opening,cfg)
@@ -31,14 +31,20 @@ def read(path):
         if path.is_symlink() or path.stat().st_size>8192:return None
         row=json.loads(path.read_text())
         if not isinstance(row,dict) or row.get('schema')!=1 or row.get('state') not in STATES:return None
-        if type(row.get('cycle')) is not int or not 1<=row['cycle']<=MAX_CYCLES:return None
+        if type(row.get('cycle')) is not int or not 0<=row['cycle']<=MAX_CYCLES:return None
+        if row['state']=='queued' and (row['cycle']!=0 or row.get('instant') is not True):return None
+        if row['state'] in ('running','waiting') and row['cycle']==0:return None
+        if row['cycle']==0 and row.get('instant') is not True:return None
+        if 'instant' in row and row['instant'] is not True:return None
         wanted=row.get('intent')
         if not isinstance(wanted,dict) or row.get('reason') not in RESULTS|{None}:return None
         if set(wanted)!={'opening','date','start','end','seats','job_id'}:return None
         if date.fromisoformat(wanted['date']).isoformat()!=wanted['date']:return None
-        if not time.fromisoformat(wanted['start'])<time.fromisoformat(wanted['end']):return None
+        if not configuration.hm(wanted['start'])<configuration.hm(wanted['end']):return None
         if not isinstance(wanted['seats'],list) or not 1<=len(wanted['seats'])<=8 or any(type(v) is not int or v<1 for v in wanted['seats']):return None
         if wanted['job_id'] is not None and not re.fullmatch(r'[a-f0-9]{24}',wanted['job_id']):return None
+        cart_seats=row.get('cart_seats',[])
+        if not isinstance(cart_seats,list) or any(type(v) is not int or v not in wanted['seats'] for v in cart_seats):return None
         opening=datetime.fromisoformat(wanted['opening'])
         if opening.tzinfo is None:return None
         for key in ('deadline','started_at','due_at'):
@@ -80,13 +86,14 @@ def interruption_report(root,row,now,interrupted=True):
     atomic(root/'reports'/name,json.dumps(report,ensure_ascii=False).encode())
     report_web.record_incident(root,name,report)
 
-def finish(path,root,outcome,now):
+def finish(path,root,outcome,now,cart_seats=()):
     row=read(path)
     if not row or row['state']!='running':return row
     interrupted=outcome=='worker_interrupted'
     if outcome!='confirmed':outcome=submission_outcome(root,row) or outcome
     if outcome not in RESULTS:outcome='unsafe_response'
-    row={**row,'state':'finished','reason':outcome,'finished_at':now.isoformat()}
+    row={**row,'state':'finished','reason':outcome,'finished_at':now.isoformat(),
+         'cart_seats':sorted(set(row.get('cart_seats',[]))|(set(row['intent']['seats']) if interrupted else set(cart_seats)&set(row['intent']['seats'])))}
     if outcome in RETRYABLE and row['cycle']<MAX_CYCLES:
         due=now+timedelta(seconds=DELAYS[row['cycle']-1])
         if due<datetime.fromisoformat(row['deadline']):
@@ -101,8 +108,47 @@ def finish(path,root,outcome,now):
 
 def begin(path,row,now):
     # Coordinator alone calls begin; caller verified current plan and date guard.
-    if row['state']!='waiting' or now<datetime.fromisoformat(row['due_at']) or now>=datetime.fromisoformat(row['deadline']):raise ValueError('recovery_not_due')
+    if row['state'] not in ('waiting','queued') or now<datetime.fromisoformat(row['due_at']) or now>=datetime.fromisoformat(row['deadline']):raise ValueError('recovery_not_due')
     return write(path,{**row,'state':'running','cycle':row['cycle']+1,'started_at':now.isoformat(),'previous_reason':row['reason'],'reason':None})
+
+def instant_open(day,now):
+    delta=(day-now.date()).days
+    return 0<=delta<4 or delta==4 and now.time()>=time(21)
+
+def instant_configuration(cfg,wanted):
+    return {**cfg,'manual_day':date.fromisoformat(wanted['date']),
+            'manual_interval':(configuration.hm(wanted['start']),configuration.hm(wanted['end'])),
+            'ids':{'seat_id':wanted['seats'][0]},'candidate_seats':tuple(wanted['seats']), 'immediate':True}
+
+def queue_instant(cfg,root,now,day,start,end,seats):
+    if not cfg['consent'] or not cfg['username'] or not cfg['password']:raise ValueError('consent_required')
+    day=date.fromisoformat(day);start=configuration.hm(start);end=configuration.hm(end)
+    if not instant_open(day,now):raise ValueError('instant_closed')
+    if not start or not end or start>=end or datetime.combine(day,start,tzinfo=now.tzinfo)<=now:raise ValueError('instant_interval')
+    wanted_seats=[seat_resolver.seat_id(v.strip()) for v in seats.split(',') if v.strip()] if seats.strip() else list(cfg['candidate_seats'])
+    if not 1<=len(wanted_seats)<=8 or len(set(wanted_seats))!=len(wanted_seats):raise ValueError('invalid_favorites')
+    if exists(root/'bookings'/(day.isoformat()+'.json')):raise ValueError('instant_guard')
+    path=root/'attempts'/'instant.lock';previous=read(path)
+    if exists(path):
+        if not previous or previous['state']!='finished':raise ValueError('recovery_near')
+        if now-datetime.fromisoformat(previous.get('finished_at',previous['started_at']))<timedelta(seconds=60):raise ValueError('instant_cooldown')
+        # Preserve evidence before replacing a completed explicit intent.
+        if not claim(path.with_name('instant-'+secrets.token_hex(8)+'.lock'),encode(previous)):raise ValueError('storage_error')
+    wanted={'opening':now.isoformat(),'date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seats':wanted_seats,'job_id':None}
+    deadline=min(now+timedelta(seconds=WINDOW),datetime.combine(day,start,tzinfo=now.tzinfo))
+    cart_seats=set()
+    for old in recent(root,now,limit=30):
+        if old['intent']['date']==wanted['date'] and now-datetime.fromisoformat(old.get('finished_at',old['started_at']))<timedelta(seconds=WINDOW):
+            cart_seats.update(old.get('cart_seats',[]))
+    row={'schema':1,'instant':True,'intent':wanted,'state':'queued','cycle':0,'started_at':now.isoformat(),
+         'cart_seats':sorted(cart_seats&set(wanted_seats)),
+         'due_at':now.isoformat(),'deadline':deadline.isoformat(),'reason':None}
+    return write(path,row)
+
+def cancel_instant(root,now,day):
+    path=root/'attempts'/'instant.lock';row=read(path)
+    if not row or row['intent']['date']!=day or row['state'] not in ('queued','waiting'):raise ValueError('calendar_locked')
+    return write(path,{**row,'state':'finished','reason':'cancelled','finished_at':now.isoformat()})
 
 def plans(cfg,root,now):
     # Look up only recent known claims. A historic empty lock never becomes a retry.
@@ -117,23 +163,29 @@ def plans(cfg,root,now):
 
 def pending(cfg,root,now,*,active=False):
     """Return one pending journal, including waiting-before-due. No replay if config changed."""
-    for planned,opening,path,eligible in plans(cfg,root,now):
+    path=root/'attempts'/'instant.lock'
+    instant=read(path)
+    explicit=[]
+    if instant and instant['state']!='finished':
+        wanted=instant['intent'];opening=datetime.fromisoformat(wanted['opening'])
+        explicit=[(instant_configuration(cfg,wanted),opening,path,bool(cfg['consent'] and cfg['username'] and cfg['password']))]
+    for planned,opening,path,eligible in (*explicit,*plans(cfg,root,now)):
         row=read(path)
         if not row or row['state']=='finished':continue
         if active:continue
         if submitted(root,row):
-            finish(path,root,'worker_interrupted',now) if row['state']=='running' else write(path,{**row,'state':'finished','reason':submission_outcome(root,row)});continue
+            finish(path,root,'worker_interrupted',now) if row['state']=='running' else write(path,{**row,'state':'finished','reason':submission_outcome(root,row),'finished_at':now.isoformat()});continue
         if now>=datetime.fromisoformat(row['deadline']):
             interrupted=row['state']=='running'
-            row=write(path,{**row,'state':'finished','reason':'expired'})
+            row=write(path,{**row,'state':'finished','reason':'expired','finished_at':now.isoformat()})
             try:interruption_report(root,row,now,interrupted)
             except (OSError,ValueError,TypeError,KeyError):pass
             continue
-        if not eligible or cfg['mode']!='schedule' or row['intent']!=identity(planned,opening):
-            write(path,{**row,'state':'finished','reason':'configuration_changed'});continue
+        if not eligible or (not row.get('instant') and cfg['mode']!='schedule') or row['intent']!=identity(planned,opening):
+            write(path,{**row,'state':'finished','reason':'configuration_changed','finished_at':now.isoformat()});continue
         if row['state']=='running':
             row=finish(path,root,'worker_interrupted',now)
-        if row and row['state']=='waiting':
+        if row and row['state'] in ('queued','waiting'):
             return planned,opening,path,row
     return None
 
@@ -154,8 +206,11 @@ def cancel_changed(root,cfg,now):
     """Stop a waiting intent if the user edits its date, interval, seats, trigger or mode."""
     for path in (root/'attempts').glob('*.lock'):
         row=read(path)
-        if not row or row['state']!='waiting':continue
+        if not row or row['state'] not in ('waiting','queued'):continue
         if now>=datetime.fromisoformat(row['deadline']):continue
+        if row.get('instant'):
+            if not (cfg['consent'] and cfg['username'] and cfg['password']):write(path,{**row,'state':'finished','reason':'configuration_changed','finished_at':now.isoformat()})
+            continue
         wanted=row['intent'];opening=datetime.fromisoformat(wanted['opening']).astimezone(configuration.TZ)
         if wanted['job_id']:
             job=next((j for j in cfg.get('jobs',[]) if j['id']==wanted['job_id']),None)
@@ -170,7 +225,7 @@ def cancel_changed(root,cfg,now):
 
 def worker_cfg(cfg,path,row):
     return {**cfg,'recovery_path':str(path),'recovery_cycle':row['cycle'],'recovery_deadline':row['deadline'],
-            'recovery_previous_reason':row.get('previous_reason')}
+            'recovery_previous_reason':row.get('previous_reason'),'recovery_cart_seats':tuple(row.get('cart_seats',[]))}
 
 def recent(root,now,limit=8):
     paths=[]

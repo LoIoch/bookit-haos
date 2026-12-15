@@ -4,7 +4,7 @@ from bs4 import BeautifulSoup
 import app
 
 HOSTS=set(app.HOSTS)
-EVENTS={'redirect_target','redirect_blocked','redirect_https_upgrade','auth_step','grid_parameters','cart_validated'}
+EVENTS={'redirect_target','redirect_blocked','redirect_https_upgrade','auth_step','grid_parameters','cart_validated','cart_response'}
 CODES={'unknown_host','not_https','userinfo','unexpected_port','invalid_url'}
 
 def origin(value):
@@ -36,6 +36,19 @@ def filter_event(d):
             o['summary']['forms']=[{'method':f.get('method') if f.get('method') in ('GET','POST') else None,'action':origin(f.get('action')),'fields':[{'name':e['name'] if e.get('name') in app.SAFE_NAMES else '<masqué>','kind':e.get('kind') if e.get('kind') in ('text','password','hidden','submit','checkbox','radio','email','input','button','select','textarea') else '<masqué>'} for e in f.get('fields',[]) if isinstance(e,dict)]} for f in fs if isinstance(f,dict)]
     if kind=='grid_parameters':
         o['source']='validated_defaults'
+    if kind=='cart_response':
+        if d.get('cart_step') in ('add','update'):o['cart_step']=d['cart_step']
+        for k in ('bookings_is_list','error_present','limit_present'):
+            if type(d.get(k)) is bool:o[k]=d[k]
+        for k in ('booking_count','option_count','option_checksum_count'):
+            v=d.get(k)
+            if type(v) is int and 0<=v<=10000:o[k]=v
+        fields=d.get('booking_fields_present')
+        if isinstance(fields,list):
+            o['booking_fields_present']=[k for k in ('id','eid','seat_id','gid','lid','start','end','checksum') if k in fields]
+        for k in ('start','end'):
+            v=app.safe_value(k,d.get(k))
+            if isinstance(v,str) and app.DATE_RE.fullmatch(v):o[k]=v
     if kind=='cart_validated':
         for k in ('start','end'):
             v=app.safe_value(k,d.get(k))

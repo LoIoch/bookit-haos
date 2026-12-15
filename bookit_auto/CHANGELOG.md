@@ -1,3 +1,7 @@
+# 1.0.0-beta.6
+
+- Diagnostics précis des réponses du panier (ajout, durée, mise à jour), raison de validation et structure limitée sans valeurs sensibles. Le protocole, les contrôles de disponibilité et la soumission unique restent inchangés.
+
 # 1.0.0-beta.5
 
 - Export ZIP global de tous les rapports de diagnostic conservés, séparés par compte, sans fichiers de configuration ni codes. Un manifeste indique les rapports invalides ignorés.

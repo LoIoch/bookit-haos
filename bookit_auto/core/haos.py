@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.5'
+VERSION = '1.0.0-beta.6'
 import report_web
 import scheduling, job_plan, booking_history
 from persistence import atomic, claim, exists, ensure_directory
@@ -175,9 +175,7 @@ def perform(cfg,root,events,now,live=False,opening=None):
             if e.code=='sso_not_reused':cache.reset()
         except AuthError:
             cache.reset();events.append({'test':'auth_stop','result':'not_confirmed'})
-        except engine.LimitStop:events.append({'test':'bookit_stop','code':'booking_limit'})
-        except engine.CartRefused:events.append({'test':'bookit_stop','code':'server_refused'})
-        except engine.Stop:events.append({'test':'bookit_stop','code':'unexpected_structure'})
+        except engine.Stop as exc:events.append(engine.stop_event(exc))
         except requests.RequestException:events.append({'test':'network','result':'error'})
     finally:c.session.close()
 

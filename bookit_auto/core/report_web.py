@@ -12,6 +12,18 @@ DAYS=('Lun','Mar','Mer','Jeu','Ven','Sam','Dim')
 MODES={'idle':'En pause','diagnostic':'Diagnostic (sans confirmation)','schedule':'Automatique','invalid':'Configuration invalide'}
 PHASES={'authentication':'Connexion ULiège','warmup':'Préparation HTTP','wait_opening':'Attente de l’ouverture','grid':'Disponibilités','cart':'Panier','bookit_sso':'Connexion Bookit','checkout':'Confirmation'}
 FAILURES={'seat_metadata_unresolved':'Place non reconnue — vérifier le lien','manual_start_passed':'Heure de début dépassée','seat_metadata_ambiguous':'Identification de la place ambiguë','unavailable':'Aucune disponibilité','requested_interval_unavailable':'Créneau indisponible','opening_window_missed':'Fenêtre d’ouverture dépassée','booking_limit':'Limite de réservation','server_refused':'Demande refusée par Bookit','consent_declined':'Consentement requis','sso_not_reused':'Session SSO expirée','auth_page':'Authentification interactive nécessaire','http_error':'Erreur HTTP','unexpected_structure':'Réponse Bookit inattendue','not_confirmed':'Connexion non confirmée','duplicate_guard':'Date déjà soumise','error':'Erreur réseau','invalid':'Configuration invalide','stopped':'Erreur locale'}
+FAILURES.update({
+    'invalid_timestamp':'Horodatage serveur inattendu',
+    'invalid_json':'Réponse JSON absente ou illisible',
+    'invalid_json_structure':'Structure JSON non reconnue',
+    'cart_missing_fields':'Panier : champs obligatoires manquants',
+    'cart_invalid_bookings':'Panier : nombre ou structure de réservations inattendu',
+    'cart_seat_mismatch':'Panier : place ou implantation modifiée par le serveur',
+    'cart_start_mismatch':'Panier : début modifié par le serveur',
+    'cart_end_mismatch':'Panier : fin modifiée par le serveur',
+    'cart_invalid_duration_options':'Panier : options de durée non reconnues',
+    'cart_duration_unavailable':'Panier : fin demandée non autorisée',
+})
 CSS=Path(__file__).with_name('dashboard.css').read_text(encoding='utf-8')
 
 def valid_report_name(name):return bool(NAME.fullmatch(name))

@@ -4,12 +4,25 @@ import re
 from urllib.parse import urljoin,urlsplit
 from bs4 import BeautifulSoup
 
-class Stop(RuntimeError): pass
+class Stop(RuntimeError):
+    def __init__(self,message,code='unexpected_structure'):
+        super().__init__(message)
+        self.code=code;self.cart_step=None
 class LimitStop(Stop): pass
 class CartRefused(Stop): pass
 
-def require(ok,message):
-    if not ok: raise Stop(message)
+def require(ok,message,code='unexpected_structure'):
+    if not ok: raise Stop(message,code)
+
+STOP_CODES={'unexpected_structure','invalid_timestamp','invalid_json','invalid_json_structure','cart_missing_fields','cart_invalid_bookings','cart_seat_mismatch','cart_start_mismatch','cart_end_mismatch','cart_invalid_duration_options','cart_duration_unavailable'}
+
+def stop_event(exc):
+    if isinstance(exc,LimitStop):code='booking_limit'
+    elif isinstance(exc,CartRefused):code='server_refused'
+    else:code=exc.code if exc.code in STOP_CODES else 'unexpected_structure'
+    event={'test':'bookit_stop','code':code}
+    if exc.cart_step in ('add','update','duration'):event['cart_step']=exc.cart_step
+    return event
 
 def day_fields(a,date):
     return {'lid':a.IDS['lid'],'gid':a.IDS['gid'],'start':date.isoformat(),'end':(date+dt.timedelta(days=1)).isoformat()}
@@ -24,15 +37,15 @@ def grid_params(a,date,log):
 
 def timestamp(v):
     try: return dt.datetime.fromisoformat(v)
-    except (ValueError,TypeError): raise Stop('Horodatage serveur inattendu') from None
+    except (ValueError,TypeError): raise Stop('Horodatage serveur inattendu','invalid_timestamp') from None
 
 def short(v):return timestamp(v).strftime('%Y-%m-%d %H:%M')
 
 def post_json(a,c,path,data):
     r=c.call('POST',a.BASE+path,list(data.items()),ajax=True)
     try: j=r.json()
-    except ValueError: raise Stop('Réponse JSON attendue, absente') from None
-    require(isinstance(j,dict),'Structure JSON inattendue')
+    except ValueError: raise Stop('Réponse JSON attendue, absente','invalid_json') from None
+    require(isinstance(j,dict),'Structure JSON inattendue','invalid_json_structure')
     return j
 
 def slot_state(s):
@@ -83,30 +96,54 @@ def ensure_interval(slots,start,end):
 
 def booking_fields(b):
     keys=('id','eid','seat_id','gid','lid','start','end','checksum')
-    require(all(k in b and b[k] is not None and b[k]!='' for k in keys),'Panier incomplet')
+    require(all(k in b and b[k] is not None and b[k]!='' for k in keys),'Panier incomplet','cart_missing_fields')
     return {f'bookings[0][{k}]':short(b[k]) if k in ('start','end') else b[k] for k in keys}
 
 def one_booking(a,j,start,end=None):
     if j.get('limitIssues'):raise LimitStop('Le serveur signale une limite de réservation')
     if j.get('error'):raise CartRefused('Bookit a refusé la demande de panier')
-    b=j.get('bookings');require(isinstance(b,list) and len(b)==1 and isinstance(b[0],dict),'Panier inattendu')
+    b=j.get('bookings');require(isinstance(b,list) and len(b)==1 and isinstance(b[0],dict),'Panier inattendu','cart_invalid_bookings')
     b=b[0]
-    require(all(str(b.get(k))==str(v) for k,v in a.IDS.items()),'Le panier concerne une autre place')
-    require(timestamp(b.get('start'))==start,'Début modifié par le serveur')
-    if end is not None:require(timestamp(b.get('end'))==end,'Fin modifiée par le serveur')
+    require(all(str(b.get(k))==str(v) for k,v in a.IDS.items()),'Le panier concerne une autre place','cart_seat_mismatch')
+    require(timestamp(b.get('start'))==start,'Début modifié par le serveur','cart_start_mismatch')
+    if end is not None:require(timestamp(b.get('end'))==end,'Fin modifiée par le serveur','cart_end_mismatch')
     booking_fields(b);return b
+
+def cart_request(a,c,data,start,end=None,step='add'):
+    try:
+        j=post_json(a,c,'/spaces/availability/booking/add',data)
+        rows=j.get('bookings')
+        metadata={'cart_step':step,'bookings_is_list':isinstance(rows,list),
+                  'error_present':bool(j.get('error')),'limit_present':bool(j.get('limitIssues'))}
+        if isinstance(rows,list):
+            metadata['booking_count']=len(rows)
+            if len(rows)==1 and isinstance(rows[0],dict):
+                row=rows[0]
+                metadata['booking_fields_present']=[k for k in ('id','eid','seat_id','gid','lid','start','end','checksum') if k in row and row[k] is not None and row[k]!='']
+                metadata['start']=row.get('start');metadata['end']=row.get('end')
+                for k,field in (('options','option_count'),('optionChecksums','option_checksum_count')):
+                    if isinstance(row.get(k),list):metadata[field]=len(row[k])
+        c.log.write('cart_response',**metadata)
+        return one_booking(a,j,start,end)
+    except Stop as exc:
+        exc.cart_step=step
+        raise
 
 def prepare(a,c,date,slots,start,end):
     ensure_interval(slots,start,end)
     common=day_fields(a,date)
-    b=one_booking(a,post_json(a,c,'/spaces/availability/booking/add',{**common,**{f'add[{k}]':v for k,v in a.IDS.items()},'add[start]':short(start.isoformat()),'add[checksum]':slots[start][1]}),start)
-    if timestamp(b['end'])!=end:
-        opts=b.get('options',[]);checks=b.get('optionChecksums',[])
-        require(isinstance(opts,list) and isinstance(checks,list) and len(opts)==len(checks),'Options de durée inconnues')
-        matches=[i for i,v in enumerate(opts) if timestamp(v)==end]
-        require(len(matches)==1 and checks[matches[0]],'Fin non autorisée par le serveur')
-        b=one_booking(a,post_json(a,c,'/spaces/availability/booking/add',{**common,**booking_fields(b),'update[id]':b['id'],'update[checksum]':checks[matches[0]],'update[end]':end.strftime('%Y-%m-%d %H:%M:%S')}),start,end)
-    else:one_booking(a,{'bookings':[b]},start,end)
+    b=cart_request(a,c,{**common,**{f'add[{k}]':v for k,v in a.IDS.items()},'add[start]':short(start.isoformat()),'add[checksum]':slots[start][1]},start)
+    try:
+        if timestamp(b['end'])!=end:
+            opts=b.get('options',[]);checks=b.get('optionChecksums',[])
+            require(isinstance(opts,list) and isinstance(checks,list) and len(opts)==len(checks),'Options de durée inconnues','cart_invalid_duration_options')
+            matches=[i for i,v in enumerate(opts) if timestamp(v)==end]
+            require(len(matches)==1 and checks[matches[0]],'Fin non autorisée par le serveur','cart_duration_unavailable')
+            b=cart_request(a,c,{**common,**booking_fields(b),'update[id]':b['id'],'update[checksum]':checks[matches[0]],'update[end]':end.strftime('%Y-%m-%d %H:%M:%S')},start,end,step='update')
+        else:one_booking(a,{'bookings':[b]},start,end)
+    except Stop as exc:
+        if exc.cart_step is None:exc.cart_step='duration'
+        raise
     c.log.write('cart_validated',start=short(b['start']),end=short(b['end']),seat=a.IDS['seat_id'])
     return b
 

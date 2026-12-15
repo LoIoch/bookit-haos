@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime,timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
@@ -54,3 +54,57 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(report_web.summarize(r)['execution'],'Test réel')
         self.assertEqual(report_web.summarize({'mode':'schedule','events':[]})['execution'],'Planifié')
         d=telemetry.filter_event({'kind':'grid_parameters','source':'secret'});self.assertEqual(d['source'],'validated_defaults');self.assertNotIn('secret',json.dumps(d))
+
+
+class CartDiagnosticTest(unittest.TestCase):
+    def setUp(self):
+        from diagnostic_bookit import MetadataLog
+        self.events=[]
+        self.client=MagicMock()
+        self.client.log=MetadataLog(self.events)
+        self.start=datetime(2026,12,19,9)
+        self.mid=self.start+timedelta(minutes=30)
+        self.end=self.mid+timedelta(minutes=30)
+        self.site=SimpleNamespace(BASE=app.BASE,IDS=dict(seat_id=159821,eid=10407,gid=2839,lid=878))
+        self.slots={self.start:(self.mid,'GRID_SECRET'),self.mid:(self.end,'GRID_SECRET_2')}
+        self.row={**self.site.IDS,'id':'PRIVATE_CART_ID','start':self.start.isoformat(),'end':self.mid.isoformat(),'checksum':'PRIVATE_CHECKSUM','options':[self.end.isoformat()],'optionChecksums':['PRIVATE_OPTION']}
+    def responses(self,*objects):
+        self.client.call.side_effect=[SimpleNamespace(json=lambda obj=obj:obj) for obj in objects]
+    def prepare(self):return engine.prepare(self.site,self.client,self.start.date(),self.slots,self.start,self.end)
+    def test_valid_update_unchanged(self):
+        row={**self.row,'end':self.end.isoformat()}
+        self.responses({'bookings':[self.row]},{'bookings':[row]})
+        self.assertEqual(self.prepare(),row)
+        self.assertEqual(self.client.call.call_count,2)
+        self.assertEqual([x.get('cart_step') for x in self.events if x['kind']=='cart_response'],['add','update'])
+        self.assertEqual(self.events[-1]['kind'],'cart_validated')
+        self.assertNotIn('PRIVATE_',json.dumps(self.events))
+        self.assertNotIn('GRID_SECRET',json.dumps(self.events))
+    def test_update_failure_reasons_no_retry(self):
+        for response,code in [
+            ({'bookings':[]},'cart_invalid_bookings'),
+            ({'bookings':[self.row]},'cart_end_mismatch'),
+            ({'bookings':[{**self.row,'end':self.end.isoformat(),'checksum':''}]},'cart_missing_fields'),
+            ({'bookings':[{**self.row,'end':self.end.isoformat(),'seat_id':159999}]},'cart_seat_mismatch'),
+            ({'error':'PRIVATE_SERVER_MESSAGE'},'server_refused'),
+            ({'limitIssues':['PRIVATE_LIMIT']},'booking_limit'),
+            (['PRIVATE_INVALID_SHAPE'],'invalid_json_structure'),
+        ]:
+            with self.subTest(code=code):
+                self.events.clear();self.client.call.reset_mock();self.responses({'bookings':[self.row]},response)
+                with self.assertRaises(engine.Stop) as caught:self.prepare()
+                self.assertEqual(engine.stop_event(caught.exception),{'test':'bookit_stop','code':code,'cart_step':'update'})
+                self.assertEqual(self.client.call.call_count,2)
+                self.assertNotIn('PRIVATE_',json.dumps(self.events))
+    def test_add_and_duration_stages(self):
+        self.responses({'bookings':[]})
+        with self.assertRaises(engine.Stop) as caught:self.prepare()
+        self.assertEqual(engine.stop_event(caught.exception),{'test':'bookit_stop','code':'cart_invalid_bookings','cart_step':'add'})
+        self.client.call.reset_mock()
+        self.responses({'bookings':[{**self.row,'options':[],'optionChecksums':[]}]})
+        with self.assertRaises(engine.Stop) as caught:self.prepare()
+        self.assertEqual(engine.stop_event(caught.exception),{'test':'bookit_stop','code':'cart_duration_unavailable','cart_step':'duration'})
+        self.assertEqual(self.client.call.call_count,1)
+    def test_snapshot_only_allowlisted_metadata(self):
+        data={'kind':'cart_response','cart_step':'update','bookings_is_list':True,'booking_count':1,'booking_fields_present':['checksum','username','PRIVATE_FIELD'],'start':'PRIVATE_DATE','end':'2026-12-19 10:00','error':'PRIVATE_SERVER_MESSAGE','checksum':'PRIVATE_CHECKSUM'}
+        self.assertEqual(telemetry.filter_event(data),{'kind':'cart_response','cart_step':'update','bookings_is_list':True,'booking_count':1,'booking_fields_present':['checksum'],'end':'2026-12-19 10:00'})

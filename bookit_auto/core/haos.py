@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.8'
+VERSION = '1.0.0-beta.9'
 import report_web
 import scheduling, job_plan, booking_history
 from persistence import atomic, claim, exists, ensure_directory
@@ -45,7 +45,7 @@ def target_for(now,cfg):return cfg.get('manual_day') or now.date()+timedelta(day
 def due(now,cfg):
     # Compatibility helper: the 60-second late window starts at the configured second.
     opening=scheduling.opening_on(now.date(),cfg['trigger'],now.tzinfo)
-    return opening is not None and 0<=now.timestamp()-opening.timestamp()<scheduling.LATE_SECONDS and target_for(opening,cfg).isoweekday() in cfg['days']
+    return opening is not None and 0<=now.timestamp()-opening.timestamp()<scheduling.LATE_SECONDS and scheduling.eligible(opening,cfg)
 
 def known_consent(c,page,cfg,events):
     found=consent_page.classify(page)
@@ -99,6 +99,64 @@ def choose_interval(cfg,day,transport,events,opening=None):
     events.append({'test':'booking','result':'requested_interval_unavailable' if slots else 'unavailable'})
     return None
 
+# Restart preparation only, never submission or SAML relays. A fresh grid supplies
+# fresh checksums; pending/reserved slots and explicit refusals remain authoritative.
+RECOVERABLE_CART_CODES=frozenset(('invalid_json','invalid_json_structure','invalid_timestamp',
+    'cart_invalid_bookings','cart_missing_fields','cart_end_mismatch','cart_invalid_duration_options','grid_missing_slots','grid_invalid_slot'))
+PREPARATION_RETRY_DELAYS=(2,4)
+PREPARATION_RETRY_WINDOW=30
+
+def preparation_failure(exc,stage):
+    if isinstance(exc,engine.Stop):
+        info=engine.stop_event(exc)
+        recoverable=type(exc) is engine.Stop and info['code'] in RECOVERABLE_CART_CODES
+        # A wrong seat or start, explicit limit/refusal, or disallowed duration stays fatal.
+    elif isinstance(exc,app.ProtocolError):
+        info={'code':exc.code,'http_status':exc.status,'retry_after_present':exc.retry_after}
+        recoverable=exc.code=='http_error' and exc.status in (408,500,502,503,504) and not exc.retry_after
+    else:
+        timeout=isinstance(exc,requests.Timeout)
+        info={'code':'network_timeout' if timeout else 'network_error'}
+        recoverable=isinstance(exc,(requests.Timeout,requests.ConnectionError)) and not isinstance(exc,requests.exceptions.SSLError)
+    cart_step=getattr(exc,'cart_step',None)
+    if cart_step in ('add','update','duration'):info['cart_step']=cart_step
+    return {**info,'test':'preparation_incident','stage':stage,'recoverable':recoverable}
+
+def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
+    deadline=clock.monotonic()+PREPARATION_RETRY_WINDOW
+    restarts=0
+    for found in candidates:
+        cfg={**cfg,'ids':found};app.configure_seat(found)
+        events.append({'test':'candidate_seat','seat_id':found['seat_id']})
+        retry_opening=opening if live and len(candidates)==1 and ('job_id' not in cfg or (opening is not None and (day-opening.date()).days==4 and time(21)<=opening.time()<time(21,1))) else None
+        first=True
+        while True:
+            stage='grid'
+            try:
+                # A restart is exactly one fresh grid query, not another opening polling loop.
+                selected=choose_interval(cfg,day,transport,events,retry_opening if first else None)
+                if selected is None:break
+                slots,start,end=selected
+                if 'manual_day' in cfg and start<=datetime.now(TZ).replace(tzinfo=None):
+                    events.append({'test':'booking','result':'manual_start_passed'});return None
+                events.append({'test':'selected_slot','date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':found['seat_id']})
+                stage='cart'
+                with scheduling.phase(events,'cart'):
+                    b=engine.prepare(app,transport,day,slots,start,end)
+                return cfg,b,start,end
+            except (app.ProtocolError,engine.Stop,requests.RequestException) as exc:
+                incident=preparation_failure(exc,stage)
+                events.append({**incident,'seat_id':found['seat_id']})
+                if not live or not incident['recoverable'] or restarts>=len(PREPARATION_RETRY_DELAYS):
+                    raise
+                delay=PREPARATION_RETRY_DELAYS[restarts]
+                if clock.monotonic()+delay>deadline:raise
+                restarts+=1;first=False
+                events.append({'test':'preparation_retry','attempt':restarts,'delay_seconds':delay,'stage':stage,'code':incident['code']})
+                clock.sleep(delay)
+                if clock.monotonic()>deadline:raise
+    return None
+
 def perform(cfg,root,events,now,live=False,opening=None):
     day=target_for(opening or now,cfg)
     if live and exists(root/'bookings'/(day.isoformat()+'.json')):
@@ -145,21 +203,9 @@ def perform(cfg,root,events,now,live=False,opening=None):
                 if not allowed:
                     events.append({'test':'booking','result':'opening_window_missed'});return
                 events.append({'test':'opening_reached','delay_ms':round((datetime.now(TZ).timestamp()-opening.timestamp())*1000)})
-            selected=None
-            for found in candidates:
-                cfg={**cfg,'ids':found};app.configure_seat(found)
-                events.append({'test':'candidate_seat','seat_id':found['seat_id']})
-                # Alternative seats are queried once each; retry only the usual single-seat opening.
-                retry_opening=opening if live and len(candidates)==1 and ('job_id' not in cfg or (opening is not None and (day-opening.date()).days==4 and time(21)<=opening.time()<time(21,1))) else None
-                selected=choose_interval(cfg,day,transport,events,retry_opening)
-                if selected is not None:break
-            if selected is None:return
-            slots,start,end=selected
-            if 'manual_day' in cfg and start<=datetime.now(TZ).replace(tzinfo=None):
-                events.append({'test':'booking','result':'manual_start_passed'});return
-            events.append({'test':'selected_slot','date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':cfg['ids']['seat_id']})
-            with scheduling.phase(events,'cart'):
-                b=engine.prepare(app,transport,day,slots,start,end)
+            prepared=prepare_candidates(cfg,day,transport,events,candidates,live,opening)
+            if prepared is None:return
+            cfg,b,start,end=prepared
             with scheduling.phase(events,'bookit_sso'):
                 r=engine.auth_start(app,transport,b)
                 r=app.auth(transport,r,allow_password=False,consent_handler=lambda p:known_consent(transport,p,cfg,events))
@@ -171,13 +217,13 @@ def perform(cfg,root,events,now,live=False,opening=None):
                     reservation.submit_once(c.session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root/'bookings')
             cache_save(cache,c.session.cookies,events,'bookit_sso')
         except app.ProtocolError as e:
-            allowed={'sso_not_reused','consent_declined','auth_page','http_error','saml_form','redirect_limit','post_redirect','unknown_host','final_forbidden','post_forbidden'}
-            events.append({'test':'bookit_stop','code':e.code if e.code in allowed else 'other'})
+            allowed={'sso_not_reused','consent_declined','auth_page','http_error','saml_form','redirect_limit','post_redirect','unknown_host','final_forbidden','post_forbidden','server_retry_after'}
+            events.append({'test':'bookit_stop','code':e.code if e.code in allowed else 'other','http_status':e.status,'retry_after_present':e.retry_after})
             if e.code=='sso_not_reused':cache.reset()
         except AuthError:
             cache.reset();events.append({'test':'auth_stop','result':'not_confirmed'})
         except engine.Stop as exc:events.append(engine.stop_event(exc))
-        except requests.RequestException:events.append({'test':'network','result':'error'})
+        except requests.RequestException as exc:events.append({'test':'network','result':'timeout' if isinstance(exc,requests.Timeout) else 'error'})
     finally:c.session.close()
 
 class PersistentEvents(list):
@@ -209,8 +255,11 @@ class PersistentEvents(list):
         self.deferred.clear()
         self.processing_ms=round((clock.monotonic()-started)*1000)
         self.write(True)
+        try:report_web.record_incident(self.root,self.path.name,self.document(True))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):print('Résumé des incidents indisponible',flush=True)
         valid=(p for p in self.path.parent.glob('*.json') if report_web.valid_report_name(p.name))
-        for p in sorted(valid,reverse=True)[self.retention:]:p.unlink(missing_ok=True)
+        for p in sorted(valid,reverse=True)[self.retention:]:
+            p.unlink(missing_ok=True);(self.root/'incidents'/p.name).unlink(missing_ok=True)
         # Keep the add-on log compact; detailed reports live in the exported archive.
         print(json.dumps({k:v for k,v in self.document(True).items() if k!='events'},ensure_ascii=False),flush=True)
 
@@ -224,7 +273,7 @@ def run_once(cfg,root,now,live=False,opening=None):
     day=target_for(opening or now,cfg);start,end=interval_for(day,cfg)
     events.append({'test':'run_started','target_date':day.isoformat(),'opening':opening.isoformat() if opening else None,'seat_id':cfg['ids']['seat_id'],'start':start.strftime('%H:%M') if start else None,'end':end.strftime('%H:%M') if end else None})
     try:perform(cfg,root,events,now,live,opening)
-    except Exception:events.append({'test':'local_error','result':'stopped'})
+    except Exception as exc:events.append({'test':'local_error','result':'stopped','exception_type':type(exc).__name__})
     finally:events.finish()
 
 def public_status(cfg,root):

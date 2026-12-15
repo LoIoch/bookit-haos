@@ -80,8 +80,8 @@ def data_shape(data):
 
 class ProtocolError(RuntimeError):
     """Fixed, non-sensitive diagnostic code and message."""
-    def __init__(self,code,message):
-        super().__init__(message);self.code=code
+    def __init__(self,code,message,*,status=None,retry_after=False):
+        super().__init__(message);self.code=code;self.status=status;self.retry_after=retry_after
 
 def origin_info(url):
     # No raw URL, query, path, userinfo or arbitrary hostname in exported logs.

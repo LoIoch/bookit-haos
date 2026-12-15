@@ -1,5 +1,5 @@
 """Validate Supervisor options without network access or side effects."""
-from datetime import time
+from datetime import time, date
 from zoneinfo import ZoneInfo
 import re
 import job_plan, seat_resolver, ha_location
@@ -35,7 +35,15 @@ def options(raw, *, library_fixed=False):
         if not isinstance(legacy,list) or any(type(d) is not int or not 1<=d<=7 for d in legacy):raise ValueError('invalid_weekdays')
         days=set(legacy)
     jobs=job_plan.parse(raw.get('scheduled_jobs',[]),TZ)
-    if mode=='schedule' and not days and not jobs:raise ValueError('select_days')
+    overrides=raw.get('date_overrides',{})
+    if not isinstance(overrides,dict) or len(overrides)>366:raise ValueError('invalid_overrides')
+    date_intervals={}
+    for day,interval in overrides.items():
+        if not isinstance(day,str) or date.fromisoformat(day).isoformat()!=day or not isinstance(interval,dict) or set(interval)!={'start','end'}:raise ValueError('invalid_overrides')
+        start,end=hm(interval['start']),hm(interval['end'])
+        if start>=end:raise ValueError('invalid_interval')
+        date_intervals[day]=(start,end)
+    if mode=='schedule' and not days and not jobs and not date_intervals:raise ValueError('select_days')
     trigger=trigger_time(raw.get('trigger','21:00'))
     def interval(first,last,defaults,required):
         start,end=raw.get(first,defaults[0]),raw.get(last,defaults[1])
@@ -66,7 +74,7 @@ def options(raw, *, library_fixed=False):
     fixed_longitude=ha_location.number(raw.get('fixed_longitude',0.0),-180,180)
     if location_mode=='fixed' and auto and not library_fixed and ha_location.distance(fixed_latitude,fixed_longitude)>ha_location.RADIUS:
         raise ValueError('invalid_location_configuration')
-    return dict(mail_import_enabled=mail_enabled,mail_entry_id=mail_entry,auto_checkin=auto,location_entity=entity,location_mode=location_mode,fixed_latitude=fixed_latitude,fixed_longitude=fixed_longitude,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs)
+    return dict(mail_import_enabled=mail_enabled,mail_entry_id=mail_entry,auto_checkin=auto,location_entity=entity,location_mode=location_mode,fixed_latitude=fixed_latitude,fixed_longitude=fixed_longitude,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs,date_intervals=date_intervals)
 
 def interval_for(day,cfg):
-    return cfg.get('manual_interval') or cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]
+    return cfg.get('manual_interval') or cfg.get('date_intervals',{}).get(day.isoformat()) or cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]

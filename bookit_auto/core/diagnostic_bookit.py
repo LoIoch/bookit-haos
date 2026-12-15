@@ -73,7 +73,8 @@ class BookitDryRun:
             if ajax:
                 headers.update({'Accept':'application/json, text/javascript, */*; q=0.01','X-Requested-With':'XMLHttpRequest','Origin':app.BASE,'Referer':app.SEAT})
             # Keep the successful toolkit's session and navigation headers unchanged.
-            r=self.s.request(method,url,data=data,headers=headers,timeout=(15,45),allow_redirects=False)
+            timeout=(5,10) if ajax and p.path in ('/spaces/availability/grid','/spaces/availability/booking/add') else (15,45)
+            r=self.s.request(method,url,data=data,headers=headers,timeout=timeout,allow_redirects=False)
             if r.status_code in (301,302,303,307,308) and r.headers.get('Location'):
                 dest=app.redirect_target(url,r.headers['Location'],method,r.status_code,self.log)
                 if method=='POST' and r.status_code in (307,308):
@@ -86,7 +87,7 @@ class BookitDryRun:
                     try:body=r.json();kind='json'
                     except ValueError:body=r.text[:32768];kind='non_json'
                     self.log.write('api_exchange',path=p.path,request=dict(data or []),response=body,status=r.status_code,format=kind,response_bytes=response_bytes(r))
-                raise app.ProtocolError('http_error','Erreur HTTP')
+                raise app.ProtocolError('http_error','Erreur HTTP',status=r.status_code,retry_after=bool(r.headers.get('Retry-After')))
             return r
         raise app.ProtocolError('redirect_limit','Trop de redirections')
 

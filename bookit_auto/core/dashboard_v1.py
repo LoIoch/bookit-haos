@@ -5,7 +5,7 @@ from html import escape
 from datetime import datetime,date,timedelta
 from pathlib import Path
 import hmac,secrets,sqlite3,json,re,shutil,tempfile,threading
-import accounts,haos,booking_history,checkin,report_web,configuration,libraries,mail_import
+import accounts,haos,booking_history,checkin,report_web,configuration,libraries,mail_import,calendar_v1,job_plan
 from persistence import exists
 
 CSS=Path(__file__).with_name('dashboard_v1.css').read_text()
@@ -35,7 +35,75 @@ def imap_panel(store,coord,ident):
     last=status.get('mail_last_at') or '—';reason=reasons.get(status.get('mail_reason'),'—')
     return '<article><h2>Import automatique IMAP</h2><p><strong>'+e(connection)+'</strong> · '+e('filtre par identifiant' if entry else 'sans identifiant · rapprochement par réservation')+'</p><div class="fields"><p>Dernier événement : '+e(last)+'</p><p>Dernier résultat : '+e(result)+'</p><p>Motif : '+e(reason)+'</p><p>Événements depuis le démarrage : '+e(status.get('mail_received',0))+'</p><p>Ajoutés depuis le démarrage : '+e(status.get('mail_count',0))+'</p><p>Messages traités (compte) : '+e(counts.get('applied',0))+'</p><p>En attente : '+e(counts.get('pending',0))+'</p><p>À vérifier : '+e(counts.get('review',0))+'</p><p>Non attribués (tous comptes) : '+e(common.get('pending',0))+'</p><p>Ambigus / à vérifier (tous comptes) : '+e(common.get('review',0))+'</p></div><p class="muted">Compteurs de réception globaux ; file persistante du compte sélectionné. Les événements manqués pendant un arrêt ne sont pas rejoués.</p></article>'
 
-def render(store,coord,ident,tab,csrf,notice=''):
+def incidents_panel(store,items,ident,now):
+    rows=[]
+    cutoff=(now.date()-timedelta(days=7)).strftime('%Y%m%d')
+    for account in items:
+        root=store.root_for(account['id'])
+        for name,summary in report_web.read_incidents(root,cutoff):rows.append((name,account,summary))
+    if not rows:return ''
+    rows.sort(key=lambda r:r[0],reverse=True)
+    parts=['<article class="incident-card" role="alert"><h2>Incidents récents · tous les comptes</h2>']
+    for name,account,s in rows[:8]:
+        parts.append('<div class="line"><div><strong>'+e(account['label'])+' · '+e(s['label'])+'</strong><p>'+e(short_day(s['target']))+' — '+e('; '.join(dict.fromkeys(s['incidents'])))+'</p><small>'+e(report_web.date_label(s['time']))+' · '+e(s['retries'])+' reprise(s)</small></div><a href="./?'+e(urlencode({'account':account['id'],'report':name}))+'">JSON</a></div>')
+    return ''.join(parts)+'</article>'
+
+MONTHS=('janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre')
+
+def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
+    selected=calendar_v1.selected_date(selected_day,now.date());first=selected.replace(day=1)
+    prev=first-timedelta(days=1);next_month=(first+timedelta(days=32)).replace(day=1)
+    jobs=cfg.get('jobs',[]) if cfg else [];bookings={r['date']:r for r in history}
+    def tm(t):return t.strftime('%H:%M') if t else ''
+    def interval_label(pair):return ' – '.join(tm(t) for t in pair) if pair and all(pair) else ''
+    parts=['<article id="calendar"><div class="calendar-header"><h2>'+e(MONTHS[first.month-1].capitalize()+' '+str(first.year))+'</h2><div class="calendar-nav"><a class="button secondary" href="'+e(url(ident,'planning',day=prev.isoformat()))+'#calendar" aria-label="Mois précédent">‹</a><a class="button secondary" href="'+e(url(ident,'planning',day=now.date().isoformat()))+'#calendar">Aujourd’hui</a><a class="button secondary" href="'+e(url(ident,'planning',day=next_month.isoformat()))+'#calendar" aria-label="Mois suivant">›</a></div></div><p class="muted">Sélectionnez un jour pour ajuster ses horaires sans modifier la semaine habituelle.</p><div class="month-grid">']
+    for label in DAYS:parts.append('<div class="weekday">'+e(label[:3])+'</div>')
+    for week in calendar_v1.month_cells(selected):
+        for day in week:
+            ds=day.isoformat();row=bookings.get(ds);js=[j for j in jobs if j['day']==day];pair=calendar_v1.interval(day,cfg);skip=ds in raw.get('skip_dates',[])
+            styles=['calendar-day']
+            if day.month!=first.month:styles.append('other-month')
+            if day==selected:styles.append('chosen-day')
+            if day==now.date():styles.append('today')
+            if row:
+                label='Annulée' if exists(root/'cancellations'/(ds+'.json')) else ('Confirmée' if row['state']=='confirmed' else 'Incertaine')
+                time_label=row['start']+' – '+row['end'];styles.append('booked' if label=='Confirmée' else 'attention')
+            elif skip:label='Ignoré';time_label='';styles.append('skipped')
+            elif js:
+                label='Ponctuel'+(' + habituel' if pair else '');time_label=interval_label((js[0]['start'],js[0]['end']));styles.append('custom-day')
+            elif pair:
+                label='Ajusté' if ds in raw.get('date_overrides',{}) else 'Habituel'
+                time_label=interval_label(pair);styles.append('custom-day' if label=='Ajusté' else 'habitual')
+                if cfg['mode']!='schedule':label+=' · pause'
+                elif not calendar_v1.editable(day,cfg,root,now):label+=' · passé'
+            else:label='';time_label=''
+            parts.append('<a class="'+e(' '.join(styles))+'" href="'+e(url(ident,'planning',day=ds))+'#calendar"><strong>'+e(day.day)+'</strong><span class="cal-time">'+e(time_label)+'</span><small>'+e(label)+'</small>'+('<small>Code : '+e(row['checkin_code'] or 'En attente')+'</small>' if row else '')+'</a>')
+    parts.append('</div><div class="calendar-edit"><h3>'+e(DAYS[selected.weekday()]+' '+selected.strftime('%d/%m/%Y'))+'</h3>')
+    ds=selected.isoformat();row=bookings.get(ds);pair=calendar_v1.interval(selected,cfg)
+    selected_jobs=[(i,j) for i,j in enumerate(raw.get('scheduled_jobs',[])) if j['date']==ds]
+    if row:parts.append('<p>Réservation connue : '+e(row['start']+' – '+row['end'])+' · Code : '+e(row['checkin_code'] or 'En attente')+'. Les horaires déjà soumis ne sont pas modifiables depuis ce calendrier.</p>')
+    elif busy:parts.append('<p class="muted">Compte occupé : attendez la fin de l’opération.</p>')
+    elif selected_jobs and cfg:
+        if pair:parts.append('<p class="muted">Planning habituel : '+e(interval_label(pair))+' · '+e(calendar_v1.opening_for(selected,cfg).strftime('%d/%m à %H:%M:%S'))+'. Le premier déclenchement effectif peut bloquer le suivant pour la même date.</p>')
+        for i,j in selected_jobs:
+            parsed=job_plan.parse([j],configuration.TZ)[0]
+            parts.append('<p>Ponctuel · lancement '+e(j['at'].replace('T',' '))+'</p>')
+            if calendar_v1.editable_job(parsed,root,now):
+                parts.append(form(csrf,'edit_job_hours',ident)+hidden('index',i)+hidden('date',ds)+'<div class="fields">'+field('start','Début',j['start'],'time','required')+field('end','Fin',j['end'],'time','required')+'</div><button>Ajuster ce créneau ponctuel</button></form>')
+            else:parts.append('<p class="muted">Déjà exécuté ou trop tard pour le modifier.</p>')
+    elif calendar_v1.editable(selected,cfg,root,now):
+        pair=pair or configuration.interval_for(selected,cfg)
+        parts.append('<p class="muted">Déclenchement : '+e(calendar_v1.opening_for(selected,cfg).strftime('%d/%m à %H:%M:%S'))+' · places favorites du compte</p>')
+        parts.append(form(csrf,'calendar_save',ident)+hidden('date',ds)+'<div class="fields">'+field('start','Début',tm(pair[0]),'time','required')+field('end','Fin',tm(pair[1]),'time','required')+'</div><button>Enregistrer pour ce jour</button></form>')
+        if ds in raw.get('date_overrides',{}) or ds in raw.get('skip_dates',[]):
+            parts.append(form(csrf,'calendar_reset',ident)+hidden('date',ds)+'<button class="secondary">Revenir au planning habituel</button></form>')
+    else:parts.append('<p class="muted">Le déclenchement habituel est déjà passé, ou une tentative est protégée. Pour un autre jour, utilisez le calendrier ou une réservation ponctuelle.</p>')
+    if not row and not busy and selected>=now.date():
+        action='unskip' if ds in raw.get('skip_dates',[]) else 'skip'
+        parts.append(form(csrf,action,ident)+hidden('date',ds)+hidden('calendar','1')+'<button class="secondary">'+('Rétablir cette journée' if action=='unskip' else 'Ignorer cette journée')+'</button></form>')
+    return ''.join(parts)+'</div></article>'
+
+def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
     items=store.list();a=next((x for x in items if x['id']==ident),items[0]);ident=a['id'];root=store.root_for(ident);raw=a['raw'];now=datetime.now(configuration.TZ)
     try:cfg=accounts.validate(raw);status=haos.public_status(cfg,root)
     except ValueError:cfg=None;status={'plans':[],'mode':'invalid'}
@@ -53,6 +121,7 @@ def render(store,coord,ident,tab,csrf,notice=''):
     if busy:parts.append('<p class="notice">Opération en cours — configuration verrouillée pour ce compte.</p>')
     if tab=='home':
         parts.append(header('Bonjour, '+a['label'],'État local des réservations et prochaines actions.'))
+        parts.append(incidents_panel(store,items,ident,now))
         parts.append('<div class="summary"><article><span class="eyebrow">AUJOURD’HUI</span>')
         if current:
             cancelled=exists(root/'cancellations'/(today+'.json'));state='Annulée par e-mail' if cancelled else ('Confirmée' if current['state']=='confirmed' else 'Résultat incertain')
@@ -75,13 +144,11 @@ def render(store,coord,ident,tab,csrf,notice=''):
         parts.append('</article>')
     elif tab=='planning':
         parts.append(header('Planning','Horaire récurrent et réservations ponctuelles.'))
+        parts.append(calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy))
         parts.append('<article><h2>Programme hebdomadaire</h2>'+form(csrf,'plan',ident)+'<label>Mode<select name="mode">'+''.join(f'<option value="{m}" {"selected" if raw.get("mode")==m else ""}>{n}</option>' for m,n in [('idle','Pause'),('schedule','Automatique'),('diagnostic','Diagnostic')])+'</select></label><div class="days">')
         for key,label in zip(configuration.DAY_KEYS,DAYS):parts.append(switch(key,label,raw.get(key)))
         parts.append('</div><div class="fields">')
         for key,label in [('start','Semaine · début'),('end','Semaine · fin'),('saturday_start','Samedi · début'),('saturday_end','Samedi · fin'),('sunday_start','Dimanche · début'),('sunday_end','Dimanche · fin')]:parts.append(field(key,label,raw.get(key,''),'time'))
-        trigger=raw.get('trigger','21:00')
-        if isinstance(trigger,str) and len(trigger)==5:trigger+=':00'
-        parts.append(field('trigger','Première interrogation (heure : minute : seconde)',trigger,'time','step="1" required'))
         parts.append(field('booking_days_ahead','Jours à l’avance',raw.get('booking_days_ahead',4),'number','min="1" max="4" required')+'</div><h3>Préférences de places</h3>'+field('seat_url','Place principale (ID ou lien officiel)',raw.get('seat_url',''),extra='required')+field('favorites','Alternatives ordonnées (IDs séparés par des virgules)',','.join(map(str,raw.get('favorites',[]))))+'<p class="muted">Le moteur exige un créneau complet. Les plans officiels ne sont pas encore intégrés.</p><button>Enregistrer le planning</button></form></article>')
         parts.append('<article><h2>Réservation ponctuelle</h2><p class="muted">Déclenchement programmé ; aucune réservation réelle au clic. Le mode Automatique est requis.</p>'+form(csrf,'job',ident)+'<div class="fields">'+field('at','Première interrogation', '', 'datetime-local','step="1" required')+field('date','Jour réservé',today,'date','required')+field('start','Début','','time','required')+field('end','Fin','','time','required')+'</div>'+field('seats','Places (IDs ou liens séparés par des virgules)',raw.get('seat_url',''),extra='required')+'<button>Ajouter</button></form>')
         for i,j in enumerate(raw.get('scheduled_jobs',[])):
@@ -90,15 +157,7 @@ def render(store,coord,ident,tab,csrf,notice=''):
         parts.append(form(csrf,'skip',ident)+field('date','Jour à ignorer',today,'date','required')+'<button>Ignorer cette journée</button></form>')
         for day in sorted(raw.get('skip_dates',[])):
             parts.append('<div class="line"><span>'+e(day)+'</span>'+form(csrf,'unskip',ident)+hidden('date',day)+'<button class="secondary">Rétablir</button></form></div>')
-        parts.append('</article><article><h2>Les 14 prochains jours</h2><div class="calendar">')
-        for i in range(14):
-            d=now.date()+timedelta(days=i);ds=d.isoformat();r=next((x for x in history if x['date']==ds),None);skipped=ds in raw.get('skip_dates',[])
-            if r:state='Annulée' if exists(root/'cancellations'/(ds+'.json')) else ('Confirmée' if r['state']=='confirmed' else 'Incertaine')
-            elif skipped:state='Ignoré'
-            elif cfg and cfg['mode']=='schedule' and d.isoweekday() in cfg['days']:state='Plan habituel'
-            else:state='—'
-            parts.append('<div><small>'+e(DAYS[d.weekday()])+'</small><strong>'+e(d.strftime('%d/%m'))+'</strong><span>'+e(state)+'</span>'+('<small>Code : '+e(r['checkin_code'] or 'En attente')+'</small>' if r else '')+'</div>')
-        parts.append('</div></article>')
+        parts.append('</article>')
     elif tab=='places':
         parts.append(header('Places favorites','Ordre des alternatives et plans officiels.'))
         parts.append('<article><h2>Santé – CHU</h2><p>Le plan officiel est disponible dans Bookit. Aucun emplacement n’a été inventé.</p><a class="button secondary" target="_blank" rel="noopener noreferrer" href="https://img.lib.uliege.be/libcal/plans/sante-chu_2_1800x2547.jpg">Ouvrir le plan officiel</a><p><a href="https://bookit.lib.uliege.be/spaces?gid=1504&amp;lid=878" target="_blank" rel="noopener noreferrer">Voir la grille officielle</a></p>')
@@ -118,7 +177,8 @@ def render(store,coord,ident,tab,csrf,notice=''):
             parts.append('<article><h2>'+e(item['label'])+(' · prioritaire' if item['owner'] else '')+'</h2>'+form(csrf,'identity',item['id'])+field('label','Nom affiché',item['label'],extra='required')+field('username','Identifiant ULiège',item['raw'].get('username',''),extra='required')+field('password','Nouveau mot de passe (vide = inchangé)','','password','autocomplete="new-password"')+field('email','Ancien alias IMAP (facultatif, non utilisé pour attribuer)',item['email'] or '', 'email')+switch('consent_reviewed','Le titulaire a accepté le consentement officiel',item['raw'].get('consent_reviewed'))+'<button>Enregistrer le compte</button></form></article>')
         parts.append('<article><h2>Ajouter un compte</h2>'+form(csrf,'identity','')+field('label','Nom affiché',extra='required')+field('username','Identifiant ULiège',extra='required')+field('password','Mot de passe','','password','required autocomplete="new-password"')+field('email','Ancien alias IMAP (facultatif, non utilisé pour attribuer)','','email')+switch('consent_reviewed','Le titulaire a accepté le consentement officiel')+'<button>Ajouter en pause</button></form></article>')
     elif tab=='settings':
-        parts.append(header('Réglages','Présence, import centralisé et Home Assistant.'))
+        parts.append(header('Réglages','Réservations, présence, import centralisé et Home Assistant.'))
+        parts.append('<article><h2>Réservation automatique · tous les comptes</h2>'+form(csrf,'booking_trigger',ident)+field('trigger','Première interrogation (heure : minute : seconde)',store.booking_trigger(),'time','step="1" min="21:00:00" required')+'<p class="muted">Heure commune du planning récurrent, y compris les horaires ajustés du calendrier. Les déclenchements ponctuels explicites restent indépendants.</p><button>Enregistrer pour tous les comptes</button></form></article>')
         source=raw.get('location_mode','gps')
         parts.append('<article><h2>Check-in automatique</h2>'+form(csrf,'presence',ident)+switch('auto_checkin','Activer le check-in automatique',raw.get('auto_checkin'))+'<label>Source de localisation<select name="location_mode">'+''.join(f'<option value="{m}" {"selected" if source==m else ""}>{n}</option>' for m,n in [('gps','GPS Home Assistant'),('fixed','Coordonnées de la bibliothèque réservée')])+'</select></label>'+field('location_entity','Entité device_tracker (GPS)',raw.get('location_entity',''))+'<p class="muted">GPS : position récente dans le périmètre réservé. Fixe : référence de l’implantation réservée, sans mesure de présence ; utiliser uniquement si vous êtes réellement sur place. Le check-out reste sur le portail officiel.</p><button>Enregistrer</button></form></article>')
         parts.append('<article><h2>Implantations et zones GPS</h2><p class="muted">ID de bibliothèque (lid) du site officiel. Une référence par bibliothèque : zone de contrôle GPS et coordonnées utilisées en mode fixe. Implantation inconnue = aucun check-in automatique.</p>')
@@ -135,7 +195,7 @@ def render(store,coord,ident,tab,csrf,notice=''):
             if r:
                 try:s=report_web.summarize(r)
                 except (ValueError,TypeError,KeyError):continue
-                parts.append(f'<article><div class="line"><strong>{e(s["label"])}</strong><span>{e(s["time"])}</span><a href="./?{e(urlencode({"account":ident,"report":p.name}))}">JSON</a></div><div class="fields"><p>Total : {e(report_web.duration(s["duration"]))}</p><p>HTTP : {e(report_web.duration(s["http_ms"]))}</p><p>Écritures : {e(report_web.duration(s["checkpoint_ms"]))}</p></div></article>')
+                parts.append(f'<article class="{"incident-card" if s["incidents"] and r.get("mode")=="schedule" else ""}"><div class="line"><strong>{e(s["label"])}</strong><span>{e(s["time"])}</span><a href="./?{e(urlencode({"account":ident,"report":p.name}))}">JSON</a></div><div class="fields"><p>Total : {e(report_web.duration(s["duration"]))}</p><p>HTTP : {e(report_web.duration(s["http_ms"]))}</p><p>Écritures : {e(report_web.duration(s["checkpoint_ms"]))}</p></div></article>')
     parts.append('<footer>Bookit Auto · Bêta locale · Vérifier les résultats incertains sur le site officiel.</footer></main></body></html>');return ''.join(parts).encode()
 
 def mutate(store,coord,f):
@@ -155,17 +215,41 @@ def mutate(store,coord,f):
             if coord.active:raise ValueError('account_busy')
             store.set_setting('libraries',json.dumps(libraries.validate(rows),ensure_ascii=False))
         return ident,'settings'
+    if action=='booking_trigger':
+        with coord.lock:
+            if coord.active:raise ValueError('account_busy')
+            store.set_booking_trigger(f['trigger'])
+        return ident,'settings'
     if action=='settings':
         entry=f.get('entry','').strip()
         if entry and not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',entry):raise ValueError('entry')
         store.set_setting('imap_entry',entry);store.set_setting('imap_enabled','on' if f.get('imap_enabled')=='1' else 'off');store.set_setting('imap_forwarded','on' if f.get('imap_forwarded')=='1' else 'off');store.set_setting('mqtt','on' if f.get('mqtt')=='1' else 'off');return ident,'settings'
     if action=='plan':
-        for k in ('mode','seat_url','start','end','saturday_start','saturday_end','sunday_start','sunday_end','trigger'):raw[k]=f[k]
+        for k in ('mode','seat_url','start','end','saturday_start','saturday_end','sunday_start','sunday_end'):raw[k]=f[k]
         raw.update({k:f.get(k)=='1' for k in configuration.DAY_KEYS});raw['booking_days_ahead']=int(f['booking_days_ahead']);raw['favorites']=[s.strip() for s in f.get('favorites','').split(',') if s.strip()]
         if raw.get('migration_notice')=='review_required':raw.pop('migration_notice',None)
         tab='planning'
     elif action=='seats':
         raw['seat_url']=f['seat_url'];raw['favorites']=[s.strip() for s in f.get('favorites','').split(',') if s.strip()];tab='places'
+    elif action in ('calendar_save','calendar_reset','edit_job_hours'):
+        now=datetime.now(configuration.TZ);day=date.fromisoformat(f['date']);ds=day.isoformat()
+        cfg=accounts.validate(raw);root=store.root_for(ident)
+        if ident in coord.active or abs((day-now.date()).days)>366:raise ValueError('calendar_locked')
+        if action=='edit_job_hours':
+            jobs=list(raw.get('scheduled_jobs',[]));i=int(f['index'])
+            if not 0<=i<len(jobs) or jobs[i]['date']!=ds:raise ValueError('index')
+            job=job_plan.parse([jobs[i]],configuration.TZ)[0]
+            if not calendar_v1.editable_job(job,root,now):raise ValueError('calendar_locked')
+            jobs[i]={**jobs[i],'start':f['start'],'end':f['end']}
+            raw['scheduled_jobs']=jobs
+        else:
+            if not calendar_v1.editable(day,cfg,root,now) or any(j['day']==day for j in cfg['jobs']):raise ValueError('calendar_locked')
+            rows=dict(raw.get('date_overrides',{}))
+            if action=='calendar_save':rows[ds]={'start':f['start'],'end':f['end']}
+            else:rows.pop(ds,None)
+            raw['date_overrides']=rows
+            raw['skip_dates']=[d for d in raw.get('skip_dates',[]) if d!=ds]
+        tab='planning'
     elif action in ('skip','unskip'):
         day=date.fromisoformat(f['date']).isoformat();dates=set(raw.get('skip_dates',[]))
         if action=='skip':
@@ -235,7 +319,7 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 path=store.root_for(ident)/'reports'/name
                 if not report_web.read_report(path):return self.reply(404,b'Not found')
                 return self.reply(200,path.read_bytes(),'application/json')
-            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'ok':'Modification enregistrée','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.'}.get(q.get('notice',[''])[0],'')),'text/html; charset=utf-8')
+            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'ok':'Modification enregistrée','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
             except (ValueError,OSError,sqlite3.Error):return self.reply(503,b'Local state unavailable')
         def do_POST(self):
             if self.client_address[0]!=trusted_ip:return self.reply(403,b'Forbidden')
@@ -248,7 +332,8 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 f={k:v[0] for k,v in q.items()}
                 if not hmac.compare_digest(f.get('csrf',''),csrf):return self.reply(403,b'Forbidden')
                 with coord.lock:ident,tab=mutate(store,coord,f)
-                return self.reply(303,location=url(ident,tab,notice='ok'))
+                extra={'day':f['date']} if tab=='planning' and (f['action'] in ('calendar_save','calendar_reset','edit_job_hours') or f.get('calendar')=='1') else {}
+                return self.reply(303,location=url(ident,tab,notice='ok',**extra)+('#calendar' if extra else ''))
             except (ValueError,KeyError,TypeError,OSError,sqlite3.Error):return self.reply(303,location=url('owner','home',notice='error'))
     return Handler
 

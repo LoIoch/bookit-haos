@@ -14,6 +14,13 @@ PHASES={'authentication':'Connexion ULiège','warmup':'Préparation HTTP','wait_
 FAILURES={'seat_metadata_unresolved':'Place non reconnue — vérifier le lien','manual_start_passed':'Heure de début dépassée','seat_metadata_ambiguous':'Identification de la place ambiguë','unavailable':'Aucune disponibilité','requested_interval_unavailable':'Créneau indisponible','opening_window_missed':'Fenêtre d’ouverture dépassée','booking_limit':'Limite de réservation','server_refused':'Demande refusée par Bookit','consent_declined':'Consentement requis','sso_not_reused':'Session SSO expirée','auth_page':'Authentification interactive nécessaire','http_error':'Erreur HTTP','unexpected_structure':'Réponse Bookit inattendue','not_confirmed':'Connexion non confirmée','duplicate_guard':'Date déjà soumise','error':'Erreur réseau','invalid':'Configuration invalide','stopped':'Erreur locale'}
 FAILURES.update({
     'invalid_timestamp':'Horodatage serveur inattendu',
+    'grid_missing_slots':'Grille sans liste de créneaux',
+    'grid_invalid_slot':'Créneau serveur mal formé',
+    'server_retry_after':'Le serveur demande d’attendre (Retry-After)',
+    'network_timeout':'Délai réseau dépassé',
+    'network_error':'Erreur réseau',
+    'timeout':'Délai réseau dépassé',
+    'opening_not_yet_visible':'Disponibilité pas encore visible à l’ouverture',
     'invalid_json':'Réponse JSON absente ou illisible',
     'invalid_json_structure':'Structure JSON non reconnue',
     'cart_missing_fields':'Panier : champs obligatoires manquants',
@@ -81,6 +88,18 @@ def summarize(report):
     elif not report.get('complete'):label,kind='En cours ou interrompu','warn'
     elif ready and report.get('mode')=='diagnostic':label,kind='Diagnostic réussi','ok'
     else:label,kind=FAILURES.get(terminal.get('code') or terminal.get('result'),'Non confirmé'),'bad'
+    incidents=[]
+    for event in events:
+        if event.get('test') not in ('preparation_incident','grid_retry'):continue
+        code=event.get('code') or event.get('reason')
+        details=FAILURES.get(code,'Réponse inattendue')
+        if type(event.get('http_status')) is int:details+=' (HTTP '+str(event['http_status'])+')'
+        stage=event.get('cart_step') or event.get('stage')
+        if stage in ('grid','add','update','duration','cart'):details+=' · '+{'grid':'grille','add':'ajout au panier','update':'mise à jour du panier','duration':'durée','cart':'panier'}[stage]
+        incidents.append(details)
+    # Earlier betas have no preparation_incident but may explicitly log a terminal error.
+    if kind!='ok' and not incidents:incidents.append(label)
+    if kind=='ok' and incidents:label+=' · avec incident'
     http=[e for e in events if e.get('test')=='http_step']
     phases=[(PHASES.get(e.get('name'),'Étape'),e.get('duration_ms')) for e in events if e.get('test')=='phase' and e.get('state') in ('finished','stopped')]
     grid=next((e for e in reversed(events) if e.get('test')=='grid_slots'),{})
@@ -94,7 +113,44 @@ def summarize(report):
     manual=next((e for e in events if e.get('test')=='manual_test'),None)
     execution=('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
     chosen=next((e for e in reversed(events) if e.get('test')=='selected_slot'),{})
-    return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots}
+    return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots,'incidents':incidents,'retries':sum(1 for e in events if e.get('test') in ('preparation_retry','grid_retry'))}
+
+def record_incident(root,name,report):
+    """Small derived summary for Accueil; written after the actual operation."""
+    if not valid_report_name(name) or report.get('mode')!='schedule':return
+    s=summarize(report)
+    if not s['incidents']:return
+    from persistence import atomic
+    compact={k:s[k] for k in ('label','kind','target','time','incidents','retries')}
+    atomic(root/'incidents'/name,json.dumps(compact,ensure_ascii=False).encode())
+
+def initialize_incidents(root):
+    """Backfill historical incident summaries before starting booking workers."""
+    from persistence import atomic
+    marker=root/'incidents'/'.indexed-v1'
+    if marker.exists():return
+    for p in sorted((root/'reports').glob('*.json'),reverse=True)[:12]:
+        if not valid_report_name(p.name):continue
+        report=read_report(p)
+        if report is None:continue
+        try:record_incident(root,p.name,report)
+        except (ValueError,TypeError,KeyError,AttributeError):continue
+    atomic(marker,b'1')
+
+def read_incidents(root,cutoff):
+    """Never parse large API payloads while opening the dashboard."""
+    if (root/'incidents').is_symlink():return
+    for p in sorted((root/'incidents').glob('*.json'),reverse=True)[:12]:
+        if not valid_report_name(p.name) or p.name[:8]<cutoff:continue
+        if not (root/'reports'/p.name).is_file():continue
+        try:
+            if p.is_symlink() or p.stat().st_size>32768:continue
+            summary=json.loads(p.read_text())
+            if not isinstance(summary,dict) or not isinstance(summary.get('incidents'),list) or not summary['incidents']:continue
+            if not all(isinstance(s,str) for s in summary['incidents']):continue
+            if not all(k in summary for k in ('label','target','time','retries')):continue
+            yield p.name,summary
+        except (OSError,ValueError,TypeError):continue
 
 def line(key,val):return f'<div class="line"><span>{safe(key)}</span><strong>{safe(val)}</strong></div>'
 def tag(label,kind=''):return f'<span class="tag {kind}">{safe(label)}</span>'

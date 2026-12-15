@@ -2,7 +2,7 @@
 import os,fcntl,json,signal
 from pathlib import Path
 from persistence import ensure_directory
-import accounts,coordinator,dashboard_v1,mail_v1,mqtt_v1
+import accounts,coordinator,dashboard_v1,mail_v1,mqtt_v1,report_web
 
 def main():
     os.umask(0o077);root=Path('/data/bookit');ensure_directory(root)
@@ -12,7 +12,11 @@ def main():
         try:legacy=json.loads(Path('/data/options.json').read_text())
         except (OSError,ValueError):legacy={}
         if not isinstance(legacy,dict):legacy={}
-        store=accounts.Store(root,legacy);coord=coordinator.Coordinator(store)
+        store=accounts.Store(root,legacy)
+        for account in store.list():
+            try:report_web.initialize_incidents(store.root_for(account['id']))
+            except OSError:print('Index des incidents indisponible',flush=True)
+        coord=coordinator.Coordinator(store)
         coord.mail_listener=mail_v1.Listener(store)
         coord.mail_listener.start()
         coord.mail_listener.start_router(coord.stop)

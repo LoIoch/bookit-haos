@@ -1,6 +1,8 @@
 """HTTP only, one requested seat, no final POST without explicit confirmation."""
 import datetime as dt
 import re
+import requests
+import app as protocol
 from urllib.parse import urljoin,urlsplit
 from bs4 import BeautifulSoup
 
@@ -14,7 +16,7 @@ class CartRefused(Stop): pass
 def require(ok,message,code='unexpected_structure'):
     if not ok: raise Stop(message,code)
 
-STOP_CODES={'unexpected_structure','invalid_timestamp','invalid_json','invalid_json_structure','cart_missing_fields','cart_invalid_bookings','cart_seat_mismatch','cart_start_mismatch','cart_end_mismatch','cart_invalid_duration_options','cart_duration_unavailable'}
+STOP_CODES={'unexpected_structure','invalid_timestamp','invalid_json','invalid_json_structure','cart_missing_fields','cart_invalid_bookings','cart_seat_mismatch','cart_start_mismatch','cart_end_mismatch','cart_invalid_duration_options','cart_duration_unavailable','grid_missing_slots','grid_invalid_slot'}
 
 def stop_event(exc):
     if isinstance(exc,LimitStop):code='booking_limit'
@@ -48,8 +50,13 @@ def post_json(a,c,path,data):
     try: j=r.json()
     except ValueError:
         c.log.write('api_exchange',path=path,request=data,response=r.text[:32768],status=r.status_code,format='non_json',response_bytes=size)
+        if isinstance(getattr(r,'headers',{}).get('Retry-After'),str) and getattr(r,'headers',{}).get('Retry-After'):
+            raise protocol.ProtocolError('server_retry_after','Le serveur demande d’attendre',status=getattr(r,'status_code',None),retry_after=True) from None
         raise Stop('Réponse JSON attendue, absente','invalid_json') from None
     c.log.write('api_exchange',path=path,request=data,response=j,status=getattr(r,'status_code',None),format='json',response_bytes=size)
+    headers=getattr(r,'headers',{})
+    if isinstance(headers.get('Retry-After'),str) and headers.get('Retry-After'):
+        raise protocol.ProtocolError('server_retry_after','Le serveur demande d’attendre',status=getattr(r,'status_code',None),retry_after=True)
     require(isinstance(j,dict),'Structure JSON inattendue','invalid_json_structure')
     return j
 
@@ -68,13 +75,13 @@ def slot_state(s):
     return 'free' if isinstance(checksum,str) and checksum.strip() else 'unknown'
 
 def classify_slots(a,j,date):
-    require(isinstance(j.get('slots'),list),'La réponse ne contient pas de grille reconnue')
+    require(isinstance(j.get('slots'),list),'La réponse ne contient pas de grille reconnue','grid_missing_slots')
     entries=[]
     for s in j['slots']:
         if not isinstance(s,dict) or str(s.get('itemId'))!=str(a.IDS['seat_id']):continue
         start=timestamp(s.get('start'));end=timestamp(s.get('end'))
         if start.date()!=date:continue
-        require(start.tzinfo is None and end.tzinfo is None and start<end,'Créneau mal formé')
+        require(start.tzinfo is None and end.tzinfo is None and start<end,'Créneau mal formé','grid_invalid_slot')
         entries.append((start,end,slot_state(s),s.get('checksum')))
     return entries
 
@@ -130,7 +137,7 @@ def cart_request(a,c,data,start,end=None,step='add'):
                     if isinstance(row.get(k),list):metadata[field]=len(row[k])
         c.log.write('cart_response',**metadata)
         return one_booking(a,j,start,end)
-    except Stop as exc:
+    except (Stop,protocol.ProtocolError,requests.RequestException) as exc:
         exc.cart_step=step
         raise
 

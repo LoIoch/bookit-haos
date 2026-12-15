@@ -1,3 +1,11 @@
+# 1.0.0-beta.9
+
+- Reprise bornée de la préparation (grille/panier) après anomalies transitoires : maximum deux reprises, avec nouvelle grille et nouveaux checksums. Aucun rejeu SSO ou confirmation finale ; refus explicites, limites, créneaux occupés/en attente et Retry-After restent bloquants.
+- Incidents récents de tous les comptes en rouge sur Accueil, y compris les réservations finalement confirmées ; résumés persistants après exécution. Statuts HTTP et types d’incidents réseau précisés.
+- Calendrier mensuel par compte, prérempli par le planning habituel, exceptions et réservations ponctuelles. Ajustement des heures pour une date ou une tâche ponctuelle future, sans changer l’horaire hebdomadaire ni les dates protégées.
+- Heure de déclenchement récurrente commune dans Réglages, reprise de l’heure du compte principal (21 h minimum) à la migration. Déclenchements ponctuels explicites conservés.
+- 181 tests hors ligne, aucune réservation réelle effectuée pendant les tests.
+
 # 1.0.0-beta.8
 
 - Heure de première interrogation réglable à la seconde pour le planning récurrent et ponctuel (anciens horaires conservés). Deux reprises de grille uniquement, après 1 puis 2 secondes, lorsque la disponibilité n’est pas encore visible.

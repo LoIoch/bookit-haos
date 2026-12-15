@@ -20,7 +20,8 @@ def target(opening, cfg):
     return opening.date() + timedelta(days=cfg['offset'])
 
 def eligible(opening, cfg):
-    return target(opening, cfg).isoweekday() in cfg['days'] and target(opening,cfg).isoformat() not in cfg.get('skip_dates',())
+    day=target(opening,cfg)
+    return (day.isoweekday() in cfg['days'] or day.isoformat() in cfg.get('date_intervals',{})) and day.isoformat() not in cfg.get('skip_dates',())
 
 def guard(root, opening):
     return root/'attempts'/(opening.date().isoformat()+'.lock')
@@ -40,7 +41,7 @@ def active_opening(now, cfg, root=None):
 
 def upcoming(now, cfg, root, limit=7):
     result=[]
-    for delta in range(-1, 15):
+    for delta in range(-1, 367):
         opening=opening_on(now.date()+timedelta(days=delta),cfg['trigger'],now.tzinfo)
         if opening is None or not eligible(opening,cfg) or now.timestamp()-opening.timestamp()>=LATE_SECONDS:
             continue

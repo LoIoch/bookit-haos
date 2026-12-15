@@ -10,6 +10,13 @@ import configuration, seat_resolver, libraries
 from datetime import date,time
 
 MAX_ACCOUNTS=12
+GLOBAL_TRIGGER_KEY='booking_trigger'
+
+def global_trigger(value):
+    t=configuration.trigger_time(value)
+    if t<time(21):raise ValueError('before_opening')
+    return t.isoformat()
+
 EMAIL=re.compile(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+')
 DEFAULT={'mode':'idle','username':'','password':'','seat_url':'159820','trigger':'21:00','booking_days_ahead':4,
          'start':'08:00','end':'22:00','saturday_start':'09:00','saturday_end':'18:00','sunday_start':'09:00','sunday_end':'18:00',
@@ -61,6 +68,11 @@ class Store:
                     c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)',('imap_entry',raw['mail_entry_id']))
                     c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)',('legacy_mail_entry',raw['mail_entry_id']))
                 c.execute('INSERT INTO accounts VALUES (?,?,?,?,?,?)',('owner','Mon compte',1,login,None,self.encrypt(raw)))
+            if not c.execute('SELECT 1 FROM settings WHERE key=?',(GLOBAL_TRIGGER_KEY,)).fetchone():
+                owner=c.execute('SELECT config FROM accounts WHERE owner=1').fetchone()
+                try:trigger=global_trigger(self.decrypt(owner['config']).get('trigger','21:00'))
+                except ValueError:trigger='21:00:00'
+                c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)',(GLOBAL_TRIGGER_KEY,trigger))
     @contextmanager
     def connect(self):
         c=sqlite3.connect(self.db,timeout=5);c.row_factory=sqlite3.Row
@@ -77,8 +89,13 @@ class Store:
     def list(self):
         with self.connect() as c:
             rows=c.execute('SELECT * FROM accounts ORDER BY owner DESC,label,id').fetchall()
-        return [{**{k:r[k] for k in ('id','label','owner','email')},'raw':self.decrypt(r['config'])} for r in rows]
+            trigger=c.execute('SELECT value FROM settings WHERE key=?',(GLOBAL_TRIGGER_KEY,)).fetchone()[0]
+        return [{**{k:r[k] for k in ('id','label','owner','email')},'raw':{**self.decrypt(r['config']),'trigger':trigger}} for r in rows]
+    def booking_trigger(self):return self.setting(GLOBAL_TRIGGER_KEY,'21:00:00')
+    def set_booking_trigger(self,value):self.set_setting(GLOBAL_TRIGGER_KEY,global_trigger(value))
     def save(self,ident,label,email,raw):
+        # Per-account writes cannot change the installation-wide trigger.
+        raw={**raw,'trigger':self.booking_trigger()}
         validate(raw)
         label=label.strip();email=email.strip().casefold() or None
         if not 1<=len(label)<=60 or (email and (len(email)>254 or not EMAIL.fullmatch(email))):raise ValueError('invalid_identity')

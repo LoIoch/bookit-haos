@@ -1,5 +1,7 @@
 """Offline multi-account beta regression tests. No real Bookit requests."""
 import tempfile,unittest,json,re,threading,os,time as clock
+from io import BytesIO
+from zipfile import ZipFile
 from concurrent.futures import Future,ProcessPoolExecutor
 from multiprocessing import get_context
 from datetime import datetime,date,timedelta
@@ -90,7 +92,9 @@ class V1(unittest.TestCase):
             s.set_setting('imap_entry','other');l.handle(obj);self.assertEqual(l.reason,'wrong_entry')
             s.set_setting('imap_entry','');d['sender']='other@example.invalid';l.handle(obj);self.assertEqual(l.reason,'wrong_sender')
             d['sender']='alerts@mail.libcal.com';self.friend(s);l.handle(obj);self.assertEqual(l.last,'queued');self.assertEqual(len(s.pending(None)),1)
-    def test_anonymous_forward_waits_then_routes_exact_seat(self):
+    @patch.object(mail_v1,'datetime',wraps=datetime)
+    def test_anonymous_forward_waits_then_routes_exact_seat(self,mail_clock):
+        mail_clock.now.return_value=NOW
         s=self.store();self.owner(s);friend=self.friend(s);s.set_setting('imap_enabled','on');s.set_setting('imap_forwarded','on');l=mail_v1.Listener(s)
         obj=event(place='ROUGE-060');d=obj['event']['data'];d.pop('entry_id');d['sender']='friend@example.invalid';custom=json.loads(d['custom']);custom.pop('account');d['custom']=custom
         l.handle(obj);l.handle(obj);self.assertEqual(l.last,'duplicate');self.assertEqual(len(s.pending(None)),1)
@@ -107,7 +111,9 @@ class V1(unittest.TestCase):
         s=self.store();self.owner(s);self.friend(s);s.set_setting('imap_enabled','on');l=mail_v1.Listener(s)
         obj=event();d=obj['event']['data'];d['sender']='friend@example.invalid';d.pop('entry_id');l.handle(obj);self.assertEqual(l.reason,'wrong_sender')
         s.set_setting('imap_forwarded','on');d['folder']='INBOX';l.handle(obj);self.assertEqual(l.reason,'wrong_folder');self.assertEqual(s.pending(None),[])
-    def test_code_ui_preserves_and_explicitly_deletes(self):
+    @patch.object(dashboard_v1,'datetime',wraps=datetime)
+    def test_code_ui_preserves_and_explicitly_deletes(self,ui_clock):
+        ui_clock.now.return_value=NOW
         s=self.store();self.owner(s);guard(self.root,state='confirmed');atomic(self.root/'checkin_codes'/(DAY+'.txt'),b'TEST1');c=coordinator.Coordinator(s,FakePool())
         for tab in ('home','planning'):self.assertIn(b'TEST1',dashboard_v1.render(s,c,'owner',tab,'fake'))
         self.assertIn(b'Import automatique IMAP',dashboard_v1.render(s,c,'owner','diagnostics','fake'))
@@ -179,6 +185,57 @@ class V1(unittest.TestCase):
             r=requests.get(base+'?tab=accounts',timeout=3);self.assertEqual(r.status_code,200);csrf=re.search('name="csrf" value="([^"]+)"',r.text)[1]
             form={'csrf':'wrong','action':'identity','account':'','username':'friend','password':'secret','label':'Ami','email':'friend@example.invalid'};self.assertEqual(requests.post(base,data=form,timeout=3).status_code,403);form['csrf']=csrf
             self.assertEqual(requests.post(base,data=form,allow_redirects=False,timeout=3).status_code,303);self.assertEqual(len(s.list()),2)
+        finally:server.shutdown();server.server_close()
+    def test_global_diagnostic_zip_all_accounts_and_retained_reports(self):
+        s=self.store();self.owner(s);friend=self.friend(s);empty=s.save('','Autre','',raw('another',159820))
+        c=coordinator.Coordinator(s,FakePool())
+        main_report={'events':[{'test':'run_started','seat_id':159820}],'complete':False}
+        friend_report={'events':[{'test':'booking_result','result':'unknown'}],'complete':True}
+        for i in range(35):
+            atomic(self.root/'reports'/f'20261210T210000-{i:08x}.json',json.dumps(main_report).encode())
+        name='20261210T210000-00000000.json'
+        atomic(s.root_for(friend)/'reports'/name,json.dumps(friend_report).encode())
+        atomic(self.root/'last-report.json',b'SECRET_LAST_REPORT')
+        atomic(self.root/'checkin_codes'/(DAY+'.txt'),b'SECRET_CODE')
+        atomic(self.root/'reports'/'private.json',b'SECRET_NOT_A_REPORT')
+        bad='20261210T210000-abcdef12.json'
+        atomic(self.root/'reports'/bad,b'corrupt')
+        linked='20261210T210000-abcdef13.json'
+        (self.root/'reports'/linked).symlink_to(self.root/'accounts.sqlite3')
+        server=ThreadingHTTPServer(('127.0.0.1',0),dashboard_v1.handler(s,c,'127.0.0.1'))
+        threading.Thread(target=server.serve_forever,daemon=True).start();base=f'http://127.0.0.1:{server.server_port}/'
+        try:
+            for ident in ('owner',friend):
+                ui=requests.get(base,params={'account':ident,'tab':'diagnostics'},timeout=3)
+                self.assertEqual(ui.status_code,200);self.assertIn('href="./?export=reports"',ui.text)
+                response=requests.get(base,params={'account':ident,'export':'reports'},timeout=3)
+                self.assertEqual(response.status_code,200)
+                self.assertEqual(response.headers['Content-Type'],'application/zip')
+                self.assertRegex(response.headers['Content-Disposition'],r'attachment; filename="bookit-diagnostics-\d{8}-\d{6}\.zip"')
+                self.assertEqual(response.headers['Cache-Control'],'no-store')
+                self.assertEqual(int(response.headers['Content-Length']),len(response.content))
+                with ZipFile(BytesIO(response.content)) as archive:
+                    names=archive.namelist()
+                    self.assertEqual(len(names),37)
+                    self.assertEqual(json.loads(archive.read('owner/reports/'+name)),main_report)
+                    self.assertEqual(json.loads(archive.read('accounts/'+friend+'/reports/'+name)),friend_report)
+                    self.assertTrue(all(n=='manifest.json' or '/reports/' in n for n in names))
+                    manifest={a['id']:a for a in json.loads(archive.read('manifest.json'))['accounts']}
+                    self.assertEqual(manifest['owner']['reports'],35)
+                    self.assertEqual(set(manifest['owner']['skipped']),{bad,linked})
+                    self.assertEqual(manifest[friend]['reports'],1)
+                    self.assertEqual(manifest[empty]['reports'],0)
+                    contents=b''.join(archive.read(n) for n in names)
+                    for secret in (b'SECRET_',b'dummy-private-password',b'owner@example.invalid',b'friend@example.invalid'):
+                        self.assertNotIn(secret,contents)
+        finally:server.shutdown();server.server_close()
+    def test_diagnostic_zip_requires_ingress(self):
+        s=self.store();c=coordinator.Coordinator(s,FakePool())
+        server=ThreadingHTTPServer(('127.0.0.1',0),dashboard_v1.handler(s,c,'172.30.32.2'))
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        try:
+            response=requests.get(f'http://127.0.0.1:{server.server_port}/?export=reports',timeout=3)
+            self.assertEqual(response.status_code,403)
         finally:server.shutdown();server.server_close()
     def test_process_isolation_overlapping_global_state(self):
         with ProcessPoolExecutor(max_workers=2,mp_context=get_context('spawn')) as pool:

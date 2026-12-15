@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from html import escape
 from datetime import datetime, timedelta
-import json, re, threading, secrets, hmac
+import json, re, threading, secrets, hmac, zipfile
 import booking_history, checkin
 
 NAME=re.compile(r'[0-9]{8}T[0-9]{6}-[a-f0-9]{8}\.json')
@@ -29,6 +29,33 @@ def read_report(path):
         if isinstance(data,dict) and isinstance(data.get('events'),list) and all(isinstance(e,dict) for e in data['events']):return data
     except (OSError,ValueError,TypeError):pass
     return None
+
+def write_all_reports(store, output):
+    """Export only validated historical reports, across every configured account."""
+    manifest={'accounts':[]}
+    with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as archive:
+        for account in store.list():
+            ident=account['id']
+            root=store.root_for(ident)
+            directory=root/'reports'
+            prefix='owner/reports' if ident=='owner' else 'accounts/'+ident+'/reports'
+            entry={'id':ident,'directory':prefix,'reports':0,'skipped':[]}
+            manifest['accounts'].append(entry)
+            # Never follow a redirected directory into account/session data.
+            if directory.is_symlink() or root.is_symlink() or (ident!='owner' and root.parent.is_symlink()):
+                entry['directory_skipped']=True
+                continue
+            for path in sorted(directory.glob('*.json')):
+                if not valid_report_name(path.name):continue
+                report=read_report(path)
+                if report is None:
+                    entry['skipped'].append(path.name)
+                    continue
+                # Serialize the validated snapshot rather than reopening the file;
+                # a live run or retention cleanup can replace/remove it concurrently.
+                archive.writestr(prefix+'/'+path.name,json.dumps(report,ensure_ascii=False,indent=2))
+                entry['reports']+=1
+        archive.writestr('manifest.json',json.dumps(manifest,ensure_ascii=False,indent=2))
 
 def summarize(report):
     events=report.get('events',[])

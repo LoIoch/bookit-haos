@@ -1,3 +1,7 @@
+# 1.0.0-beta.5
+
+- Export ZIP global de tous les rapports de diagnostic conservés, séparés par compte, sans fichiers de configuration ni codes. Un manifeste indique les rapports invalides ignorés.
+
 # 1.0.0-beta.4
 
 - IMAP centralisé sans alias ni identifiant obligatoire : attribution par date, bibliothèque, place et heures exactes. File commune persistante, ambiguïtés isolées, transferts autorisables pour un dossier dédié.

@@ -4,7 +4,7 @@ from urllib.parse import urlsplit,parse_qs,urlencode
 from html import escape
 from datetime import datetime,date,timedelta
 from pathlib import Path
-import hmac,secrets,sqlite3,json,re
+import hmac,secrets,sqlite3,json,re,shutil,tempfile,threading
 import accounts,haos,booking_history,checkin,report_web,configuration,libraries,mail_import
 from persistence import exists
 
@@ -124,6 +124,7 @@ def render(store,coord,ident,tab,csrf,notice=''):
         parts.append('<article><h2>Boîte centralisée & MQTT</h2>'+form(csrf,'settings',ident)+switch('imap_enabled','Activer l’import IMAP',store.imap_enabled())+field('entry','Identifiant IMAP (facultatif)',store.setting('imap_entry'))+switch('imap_forwarded','Autoriser les mails transférés du dossier bookit de confiance',store.setting('imap_forwarded')=='on')+switch('mqtt','Publier les capteurs MQTT',store.setting('mqtt')=='on')+'<p class="muted">Une seule boîte, attribution par date, lieu, place et horaires. Aucun alias requis. Autoriser les transferts uniquement si le dossier bookit est alimenté par des règles de confiance. Réglages appliqués sans redémarrage.</p><button>Enregistrer</button></form></article>'+imap_panel(store,coord,ident))
     else:
         parts.append(header('Diagnostics','Rapports et temps de réponse — aucune donnée de session.'))
+        parts.append('<article><h2>Exporter les diagnostics</h2><p>Tous les rapports conservés de tous les comptes, séparés par compte dans une seule archive. Ni identifiants de connexion, ni fichiers de codes, ni sessions.</p><a class="button secondary" href="./?export=reports">Télécharger tous les diagnostics (ZIP)</a></article>')
         parts.append(imap_panel(store,coord,ident))
         for p in sorted((root/'reports').glob('*.json'),reverse=True)[:30]:
             if not report_web.valid_report_name(p.name):continue
@@ -196,16 +197,35 @@ def mutate(store,coord,f):
 
 def handler(store,coord,trusted_ip='172.30.32.2'):
     csrf=secrets.token_urlsafe(32)
+    exporting=threading.BoundedSemaphore(1)
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
-        def reply(self,status,data=b'',content='text/plain; charset=utf-8',location=None):
-            self.send_response(status);self.send_header('Content-Type',content);self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+        def reply(self,status,data=b'',content='text/plain; charset=utf-8',location=None,attachment=None):
+            streamed=not isinstance(data,bytes)
+            size=data.seek(0,2) if streamed else len(data)
+            if streamed:data.seek(0)
+            self.send_response(status);self.send_header('Content-Type',content);self.send_header('Content-Length',str(size));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
             if location:self.send_header('Location',location)
-            self.end_headers();self.wfile.write(data)
+            if attachment:self.send_header('Content-Disposition','attachment; filename="'+attachment+'"')
+            self.end_headers()
+            if streamed:shutil.copyfileobj(data,self.wfile,1024*1024)
+            else:self.wfile.write(data)
         def do_GET(self):
             if self.client_address[0]!=trusted_ip:return self.reply(403,b'Forbidden')
             p=urlsplit(self.path);q=parse_qs(p.query);ident=q.get('account',['owner'])[0];tab=q.get('tab',['home'])[0]
             if p.path!='/':return self.reply(404,b'Not found')
+            if q.get('export')==['reports']:
+                if not exporting.acquire(blocking=False):return self.reply(503,b'Export already in progress')
+                try:
+                    # Build on temporary storage, not in application RAM or the persistent data directory.
+                    try:archive=tempfile.TemporaryFile(mode='w+b')
+                    except OSError:return self.reply(503,b'Export unavailable')
+                    with archive:
+                        try:report_web.write_all_reports(store,archive)
+                        except (ValueError,OSError,sqlite3.Error):return self.reply(503,b'Export unavailable')
+                        name='bookit-diagnostics-'+datetime.now(configuration.TZ).strftime('%Y%m%d-%H%M%S')+'.zip'
+                        return self.reply(200,archive,'application/zip',attachment=name)
+                finally:exporting.release()
             if 'report' in q:
                 name=q['report'][0]
                 if not report_web.valid_report_name(name) or not any(a['id']==ident for a in store.list()):return self.reply(404,b'Not found')

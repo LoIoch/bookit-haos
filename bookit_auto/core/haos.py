@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.7'
+VERSION = '1.0.0-beta.8'
 import report_web
 import scheduling, job_plan, booking_history
 from persistence import atomic, claim, exists, ensure_directory
@@ -43,8 +43,9 @@ class Cache:
 def target_for(now,cfg):return cfg.get('manual_day') or now.date()+timedelta(days=cfg['offset'])
 
 def due(now,cfg):
-    # No catch-up outside the chosen minute. Brussels time including DST.
-    return now.hour==cfg['trigger'].hour and now.minute==cfg['trigger'].minute and target_for(now,cfg).isoweekday() in cfg['days']
+    # Compatibility helper: the 60-second late window starts at the configured second.
+    opening=scheduling.opening_on(now.date(),cfg['trigger'],now.tzinfo)
+    return opening is not None and 0<=now.timestamp()-opening.timestamp()<scheduling.LATE_SECONDS and target_for(opening,cfg).isoweekday() in cfg['days']
 
 def known_consent(c,page,cfg,events):
     found=consent_page.classify(page)
@@ -149,7 +150,7 @@ def perform(cfg,root,events,now,live=False,opening=None):
                 cfg={**cfg,'ids':found};app.configure_seat(found)
                 events.append({'test':'candidate_seat','seat_id':found['seat_id']})
                 # Alternative seats are queried once each; retry only the usual single-seat opening.
-                retry_opening=opening if live and len(candidates)==1 and ('job_id' not in cfg or (opening is not None and (day-opening.date()).days==4 and opening.time()==time(21))) else None
+                retry_opening=opening if live and len(candidates)==1 and ('job_id' not in cfg or (opening is not None and (day-opening.date()).days==4 and time(21)<=opening.time()<time(21,1))) else None
                 selected=choose_interval(cfg,day,transport,events,retry_opening)
                 if selected is not None:break
             if selected is None:return
@@ -180,30 +181,38 @@ def perform(cfg,root,events,now,live=False,opening=None):
     finally:c.session.close()
 
 class PersistentEvents(list):
-    """Buffered sanitized events; durable checkpoint before checkout and at finish."""
+    """Keep diagnostics in RAM until the operation ends; booking guards are separate."""
     def __init__(self,root,now,live,retention):
         super().__init__()
         self.root=root;self.retention=retention;self.now=now;self.live=live;self.started=clock.monotonic()
         self.path=root/'reports'/(now.strftime('%Y%m%dT%H%M%S')+'-'+secrets.token_hex(4)+'.json')
-        self.last_write=0;self.checkpoint_ms=0;self.checkpoint_count=0
-        self.write(False)
+        self.deferred=[];self.finished_ms=None;self.processing_ms=0
     def document(self,complete):
-        return {'version':VERSION,'mode':'schedule' if self.live else 'diagnostic','time':self.now.isoformat(),'complete':complete,'duration_ms':round((clock.monotonic()-self.started)*1000),'checkpoint_ms':round(self.checkpoint_ms),'checkpoint_count':self.checkpoint_count,'events':list(self)}
+        return {'version':VERSION,'mode':'schedule' if self.live else 'diagnostic','time':self.now.isoformat(),'complete':complete,'duration_ms':self.finished_ms if self.finished_ms is not None else round((clock.monotonic()-self.started)*1000),'checkpoint_ms':0,'checkpoint_count':0,'diagnostics_mode':'buffered_after_run','diagnostic_processing_ms':self.processing_ms,'events':list(self)}
     def write(self,complete):
-        started=clock.monotonic()
         data=json.dumps(self.document(complete),ensure_ascii=False,indent=2).encode()
         atomic(self.path,data);atomic(self.root/'last-report.json',data)
-        self.last_write=clock.monotonic()
-        self.checkpoint_ms+=(self.last_write-started)*1000;self.checkpoint_count+=1
     def append(self,event):
         super().append({**event,'elapsed_ms':round((clock.monotonic()-self.started)*1000),'at':datetime.now(TZ).isoformat(timespec='milliseconds')})
-        if len(self)==1 or event.get('test') in ('booking_confirmation','booking_result') or clock.monotonic()-self.last_write>=2:
-            self.write(False)
+    def defer_api_exchange(self,build):
+        index=len(self)
+        self.append({'kind':'api_exchange','pending':True})
+        self.deferred.append((index,build))
     def finish(self):
+        started=clock.monotonic()
+        self.finished_ms=round((started-self.started)*1000)
+        for index,build in self.deferred:
+            timestamp={k:self[index][k] for k in ('elapsed_ms','at')}
+            try:item=build() or {'kind':'api_exchange','capture_limit':'metadata_unavailable'}
+            except Exception:item={'kind':'api_exchange','capture_limit':'metadata_unavailable'}
+            self[index]={**item,**timestamp}
+        self.deferred.clear()
+        self.processing_ms=round((clock.monotonic()-started)*1000)
         self.write(True)
         valid=(p for p in self.path.parent.glob('*.json') if report_web.valid_report_name(p.name))
         for p in sorted(valid,reverse=True)[self.retention:]:p.unlink(missing_ok=True)
-        print(json.dumps(self.document(True),ensure_ascii=False),flush=True)
+        # Keep the add-on log compact; detailed reports live in the exported archive.
+        print(json.dumps({k:v for k,v in self.document(True).items() if k!='events'},ensure_ascii=False),flush=True)
 
 def run_once(cfg,root,now,live=False,opening=None):
     worker_started=datetime.now(TZ).isoformat()
@@ -231,7 +240,7 @@ def public_status(cfg,root):
             plans.append({'opening':j['at'].isoformat(),'target':j['day'].isoformat(),'start':fmt(j['start']),'end':fmt(j['end']),'seats':list(j['seats']),'kind':'Ponctuel'})
         plans.sort(key=lambda p:datetime.fromisoformat(p['opening']).timestamp())
     return {'version':VERSION,'mode':cfg['mode'],'now':now.isoformat(),'seat_id':cfg['ids']['seat_id'],
-            'offset':cfg['offset'],'trigger':fmt(cfg['trigger']),'days':sorted(cfg['days']),
+            'offset':cfg['offset'],'trigger':cfg['trigger'].strftime('%H:%M:%S'),'days':sorted(cfg['days']),
             'profiles':{k:[fmt(t) for t in v] for k,v in cfg['profiles'].items()},'plans':plans,'manual_enabled':bool(cfg['username'] and cfg['password']),
             'auto_checkin':cfg['auto_checkin'],'location_entity':cfg['location_entity'],'location_mode':cfg.get('location_mode','gps'),
             'jobs':[{'at':j['at'].isoformat(),'date':j['day'].isoformat(),'start':fmt(j['start']),'end':fmt(j['end']),'seats':list(j['seats']),'state':job_plan.state(now,root,j)} for j in cfg['jobs']]}
@@ -326,7 +335,7 @@ def serve(root):
     print('Bookit Auto '+VERSION+' | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
     if cfg['mode']=='diagnostic':
         with gate:run_once(cfg,root,datetime.now(TZ),False)
-    if cfg['mode']=='schedule':print('Planification active à '+cfg['trigger'].strftime('%H:%M')+' ; une tentative par jour sélectionné.',flush=True)
+    if cfg['mode']=='schedule':print('Planification active à '+cfg['trigger'].strftime('%H:%M:%S')+' ; une tentative par jour sélectionné.',flush=True)
     last_check=0
     while True:
         last_check,result=scheduler_tick(cfg,root,gate,last_check)

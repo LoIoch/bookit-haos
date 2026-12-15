@@ -13,7 +13,7 @@ def parse(raw,tz):
     for row in raw:
         if not isinstance(row,dict) or set(row)!={'at','date','start','end','seats'}:raise ValueError('invalid_job')
         if not all(isinstance(v,str) for v in row.values()):raise ValueError('invalid_job')
-        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):[0-5]\d',row['at']):raise ValueError('invalid_job_time')
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?',row['at']):raise ValueError('invalid_job_time')
         dt=datetime.fromisoformat(row['at']);at=scheduling.opening_on(dt.date(),dt.time(),tz)
         if at is None:raise ValueError('nonexistent_job_time')
         day=date.fromisoformat(row['date'])

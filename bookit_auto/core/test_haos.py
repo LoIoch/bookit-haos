@@ -89,8 +89,10 @@ class HAOSTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);now=datetime(2026,12,8,21,tzinfo=haos.TZ)
             events=haos.PersistentEvents(root,now,False,10);events.append({'test':'safe','result':'ok'})
-            saved=json.loads(events.path.read_text());self.assertFalse(saved['complete']);self.assertEqual(saved['events'][0]['test'],'safe')
-            events.finish();self.assertTrue(json.loads((root/'last-report.json').read_text())['complete'])
+            self.assertFalse(events.path.exists());self.assertFalse((root/'last-report.json').exists())
+            events.finish()
+            saved=json.loads(events.path.read_text());self.assertTrue(saved['complete']);self.assertEqual(saved['events'][0]['test'],'safe')
+            self.assertTrue(json.loads((root/'last-report.json').read_text())['complete'])
             self.assertEqual(events.path.stat().st_mode&0o777,0o600)
     def test_report_name_guard(self):
         import report_web

@@ -66,8 +66,12 @@ def api_exchange(d):
     if type(status) is int and 100<=status<=599:item['status']=status
     # Distinguish invalid JSON from JSON null, and keep the error body (visible, redacted text).
     item['format']='json' if d.get('format')=='json' else 'non_json'
+    size=d.get('response_bytes')
+    if type(size) is int and size>=0:item['response_bytes']=size
     try:
         item['request']=redact_api(d.get('request'))
+        if d.get('capture_limit')=='raw_memory_budget':
+            item['capture_limit']='raw_memory_budget';return item
         item['response']=redact_api(d.get('response'))
         if len(json.dumps(item,ensure_ascii=False,indent=2).encode())>512*1024:
             # Large grids are already separately recorded for the requested seat.

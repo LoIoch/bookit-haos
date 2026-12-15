@@ -13,15 +13,37 @@ class MetadataLog:
     def __init__(self, events):
         self.events=events
         self.api_budget={'/spaces/availability/grid':512*1024,'/spaces/availability/booking/add':1024*1024,'/ajax/space/times':512*1024}
-    def write(self, kind, **data):
+        # Bound retained raw public-API data separately; no SSO or cookies are captured.
+        self.raw_budget={'/spaces/availability/grid':2*1024*1024,'/spaces/availability/booking/add':2*1024*1024,'/ajax/space/times':1024*1024}
+    def prepare_item(self,kind,data):
         item=filter_event({'kind':kind, **data})
         if item and kind=='api_exchange':
             path=item['path'];size=len(json.dumps(item,ensure_ascii=False,indent=2).encode())
             if size>self.api_budget[path]:
-                item={k:item[k] for k in ('kind','path','status','format') if k in item}
+                item={k:item[k] for k in ('kind','path','status','format','response_bytes') if k in item}
                 item['capture_limit']='per_run_budget'
             else:self.api_budget[path]-=size
+        return item
+    def write(self,kind,**data):
+        if kind=='api_exchange' and callable(getattr(self.events,'defer_api_exchange',None)):
+            path=data.get('path')
+            if path not in self.raw_budget:return
+            size=data.get('response_bytes')
+            if type(size) is not int or size<0:size=64*1024
+            if size>self.raw_budget[path]:
+                data={k:v for k,v in data.items() if k!='response'}
+                data['capture_limit']='raw_memory_budget'
+            else:self.raw_budget[path]-=size
+            # Only timestamp and retain the already parsed public payload here.
+            # Redaction and JSON encoding are deferred until the operation ends.
+            self.events.defer_api_exchange(lambda:self.prepare_item(kind,data))
+            return
+        item=self.prepare_item(kind,data)
         if item:self.events.append(item)
+
+def response_bytes(response):
+    body=getattr(response,'content',None)
+    return len(body) if isinstance(body,bytes) else None
 
 class BookitDryRun:
     def __init__(self, session, events):
@@ -63,7 +85,7 @@ class BookitDryRun:
                 if ajax and p.path in PUBLIC_API:
                     try:body=r.json();kind='json'
                     except ValueError:body=r.text[:32768];kind='non_json'
-                    self.log.write('api_exchange',path=p.path,request=dict(data or []),response=body,status=r.status_code,format=kind)
+                    self.log.write('api_exchange',path=p.path,request=dict(data or []),response=body,status=r.status_code,format=kind,response_bytes=response_bytes(r))
                 raise app.ProtocolError('http_error','Erreur HTTP')
             return r
         raise app.ProtocolError('redirect_limit','Trop de redirections')

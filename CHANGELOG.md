@@ -1,3 +1,8 @@
+# 1.0.0-beta.8
+
+- Heure de première interrogation réglable à la seconde pour le planning récurrent et ponctuel (anciens horaires conservés). Deux reprises de grille uniquement, après 1 puis 2 secondes, lorsque la disponibilité n’est pas encore visible.
+- Rapports détaillés et traitement des réponses publiques différés en RAM jusqu’à la fin de la tentative. Les verrous de soumission et le résultat métier restent durables ; une interruption brutale peut perdre le rapport en cours.
+
 # 1.0.0-beta.7
 
 - Journal enrichi des requêtes/réponses JSON publiques de disponibilité, panier et durée, avec masquage des secrets et limites distinctes par type. Aucun corps d’authentification SSO. Motifs des attentes du coordinateur et timestamps de soumission/démarrage des travailleurs. Aucun changement de la logique de réservation.

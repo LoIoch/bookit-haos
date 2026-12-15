@@ -20,6 +20,15 @@ class SchedulingTest(unittest.TestCase):
         for sec,expected in [(-31,None),(-30,opening),(-1,opening),(0,opening),(59,opening),(60,None)]:
             self.assertEqual(scheduling.active_opening(opening+timedelta(seconds=sec),c),expected)
         self.assertIsNone(scheduling.active_opening(self.now(12),c))
+    def test_trigger_to_the_second(self):
+        c=self.config(trigger='21:00:01');opening=self.now(second=1)
+        self.assertEqual(c['trigger'],time(21,0,1))
+        self.assertEqual(scheduling.active_opening(opening-timedelta(seconds=30),c),opening)
+        self.assertIsNone(scheduling.active_opening(opening-timedelta(seconds=31),c))
+        self.assertFalse(haos.due(opening-timedelta(seconds=1),c))
+        self.assertTrue(haos.due(opening,c))
+        for trigger in ('21:00:60','21:00:1','21:00:01.5'):
+            with self.assertRaises(ValueError):self.config(trigger=trigger)
     def test_midnight_and_dst(self):
         c=self.config(trigger='00:00');self.assertEqual(scheduling.active_opening(self.now(7,23,59,45),c),self.now(8,0))
         self.assertIsNone(scheduling.opening_on(date(2026,3,29),time(2,30),haos.TZ))
@@ -49,7 +58,7 @@ class SchedulingTest(unittest.TestCase):
         a=datetime(2026,12,12,10);b=datetime(2026,12,12,12)
         out,n,s,ev=self.choose([[],[]],[{},{a:(b,'x')}]);self.assertEqual(n,2);self.assertEqual(s,1);self.assertEqual(out[1:],(a,b))
     def test_retry_bounded_and_diagnostic_once(self):
-        out,n,s,ev=self.choose([[],[],[]],[{},{},{}]);self.assertIsNone(out);self.assertEqual((n,s),(3,2))
+        out,n,s,ev=self.choose([[],[],[]],[{},{},{}]);self.assertIsNone(out);self.assertEqual((n,s),(3,2));self.assertEqual([x['delay_seconds'] for x in ev if x.get('test')=='grid_retry'],[1,2])
         out,n,s,ev=self.choose([[]],[{}],False);self.assertEqual((n,s),(1,0))
     def test_reserved_stops(self):
         row={'state':'reserved','start':'2026-12-12T10:00:00','end':'2026-12-12T10:30:00'}

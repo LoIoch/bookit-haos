@@ -140,3 +140,40 @@ class PublicApiTraceTest(unittest.TestCase):
         log.write('api_exchange',path='/spaces/availability/booking/add',format='json',response={'error':'Le panier est vide'})
         self.assertEqual(events[0]['capture_limit'],'per_run_budget')
         self.assertEqual(events[1]['response'],{'error':'Le panier est vide'})
+
+
+class BufferedProductionDiagnosticsTest(unittest.TestCase):
+    def test_detailed_api_redaction_and_write_only_after_booking(self):
+        from diagnostic_bookit import MetadataLog
+        import requests
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);now=datetime(2026,12,15,21,tzinfo=haos.TZ)
+            events=haos.PersistentEvents(root,now,True,10);log=MetadataLog(events)
+            with patch.object(log,'prepare_item',wraps=log.prepare_item) as redact:
+                log.write('api_exchange',path='/spaces/availability/booking/add',status=200,format='json',
+                          request={'update[checksum]':'PRIVATE_CHECKSUM'},response={'message':'Créneau indisponible'},response_bytes=40)
+                self.assertFalse(events.path.exists());redact.assert_not_called()
+                original=app.IDS.copy()
+                try:
+                    app.configure_seat(dict(seat_id=159821,eid=10407,gid=2839,lid=878))
+                    session=MagicMock()
+                    def checkout(*args,**kwargs):
+                        guard=root/'bookings'/'2026-12-19.json'
+                        self.assertEqual(json.loads(guard.read_text())['state'],'submitted_or_unknown')
+                        self.assertFalse(events.path.exists());redact.assert_not_called()
+                        return SimpleNamespace(status_code=200,json=lambda:'<div class="s-lc-eq-success-title">OK</div>')
+                    session.request.side_effect=checkout
+                    day=datetime(2026,12,19).date();start=datetime(2026,12,19,9);end=datetime(2026,12,19,18)
+                    payload=[('returnUrl','/seat/159821'),('logoutUrl','logout'),('session','1')]
+                    reservation.submit_once(session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root/'bookings')
+                    session.request.assert_called_once()
+                    self.assertEqual(json.loads((root/'bookings'/'2026-12-19.json').read_text())['state'],'confirmed')
+                    self.assertFalse(events.path.exists());redact.assert_not_called()
+                    reservation.submit_once(session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root/'bookings')
+                    session.request.assert_called_once()
+                finally:app.configure_seat(original)
+                events.finish();redact.assert_called_once()
+                saved=events.path.read_text();doc=json.loads(saved)
+                self.assertIn('Créneau indisponible',saved);self.assertNotIn('PRIVATE_CHECKSUM',saved)
+                self.assertEqual(doc['checkpoint_count'],0);self.assertEqual(doc['diagnostics_mode'],'buffered_after_run')
+                self.assertTrue(doc['complete']);self.assertEqual(doc['events'][0]['kind'],'api_exchange')

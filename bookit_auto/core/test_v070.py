@@ -20,6 +20,12 @@ class V070(unittest.TestCase):
             with self.subTest(row=row),self.assertRaises(ValueError):job_plan.parse([row],haos.TZ)
     def test_job_at_21_j4(self):
         self.assertEqual(job_plan.parse([self.job(at='2026-12-09 21:00',date='2026-12-13')],haos.TZ)[0]['at'].hour,21)
+    def test_job_seconds_preserve_legacy_guard_and_opening(self):
+        old=job_plan.parse([self.job(at='2026-12-09 21:00',date='2026-12-13')],haos.TZ)[0]
+        zero=job_plan.parse([self.job(at='2026-12-09 21:00:00',date='2026-12-13')],haos.TZ)[0]
+        later=job_plan.parse([self.job(at='2026-12-09 21:00:01',date='2026-12-13')],haos.TZ)[0]
+        self.assertEqual(old['id'],zero['id']);self.assertEqual(later['at'].second,1)
+        with self.assertRaises(ValueError):job_plan.parse([self.job(at='2026-12-09 20:59:59',date='2026-12-13')],haos.TZ)
     def test_duplicate_jobs(self):
         with self.assertRaises(ValueError):job_plan.parse([self.job(),self.job()],haos.TZ)
     def test_job_claim_and_expiry(self):
@@ -82,13 +88,15 @@ class V070(unittest.TestCase):
     def test_trace_does_not_read_body(self):
         r=MagicMock();r.url='https://my.uliege.be/accueil/';r.headers={'Content-Type':'text/html'};r.status_code=200;r.request.method='GET';r.request.headers={};type(r).content=PropertyMock(side_effect=AssertionError('body read'));type(r).text=PropertyMock(side_effect=AssertionError('body read'))
         self.assertEqual(telemetry.trace_response(r)['kind'],'html')
-    def test_buffer_keeps_guard_checkpoints(self):
+    def test_buffer_defers_report_even_at_confirmation(self):
         with tempfile.TemporaryDirectory() as d:
             ev=haos.PersistentEvents(Path(d),self.now,True,10);ev.append({'test':'start'})
             with patch.object(ev,'write',wraps=ev.write) as w:
                 for _ in range(20):ev.append({'test':'http_step'})
-                w.assert_not_called();ev.append({'test':'booking_confirmation','result':'sending_once'});w.assert_called_once_with(False)
-            ev.finish();doc=json.loads(ev.path.read_text());self.assertTrue(doc['complete']);self.assertEqual(len(doc['events']),22)
+                w.assert_not_called();ev.append({'test':'booking_confirmation','result':'sending_once'});w.assert_not_called()
+                self.assertFalse(ev.path.exists())
+                ev.finish();w.assert_called_once_with(True)
+            doc=json.loads(ev.path.read_text());self.assertTrue(doc['complete']);self.assertEqual(len(doc['events']),22);self.assertEqual(doc['checkpoint_count'],0)
     def test_dashboard_contains_jobs(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);status=haos.public_status(self.cfg(),root);html=report_web.dashboard(root,status,'csrf').decode();self.assertIn('Programmations ponctuelles',html);self.assertIn('159820 → 171974',html)

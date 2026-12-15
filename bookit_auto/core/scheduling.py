@@ -6,7 +6,7 @@ from persistence import exists
 
 PREP_SECONDS = 30
 LATE_SECONDS = 60
-GRID_RETRY_DELAYS = (3, 5)
+GRID_RETRY_DELAYS = (1, 2)
 GRID_RETRY_WINDOW = 20
 
 def opening_on(day, trigger, tz):

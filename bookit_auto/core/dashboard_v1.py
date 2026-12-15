@@ -62,7 +62,7 @@ def render(store,coord,ident,tab,csrf,notice=''):
         else:parts.append('<h2>Aucune réservation connue</h2><p>Les réservations non importées ne sont pas visibles.</p>')
         parts.append('</article><article><span class="eyebrow">AUTOMATISATION</span><h2>'+e({'idle':'En pause','schedule':'Active','diagnostic':'Diagnostic'}.get(status['mode'],'À vérifier'))+'</h2><p>'+e(result or 'En attente')+'</p><a class="button secondary" href="'+e(url(ident,'planning'))+'">Modifier le planning</a></article></div>')
         parts.append('<h2>Prochaines actions</h2><article>')
-        for p in status['plans'][:10]:parts.append(f'<div class="line"><strong>{e(short_day(p["target"]))}</strong><span>{e(p["start"])} – {e(p["end"])}</span><small>{e(short_day(p["opening"][:10]))} à {e(p["opening"][11:16])} · {e(p["kind"])}</small></div>')
+        for p in status['plans'][:10]:parts.append(f'<div class="line"><strong>{e(short_day(p["target"]))}</strong><span>{e(p["start"])} – {e(p["end"])}</span><small>{e(short_day(p["opening"][:10]))} à {e(p["opening"][11:19])} · {e(p["kind"])}</small></div>')
         if not status['plans']:parts.append('<p class="muted">Aucune action planifiée.</p>')
         parts.append('</article>'+imap_panel(store,coord,ident)+'<h2>Historique local</h2><article>')
         for r in history[:60]:
@@ -78,11 +78,14 @@ def render(store,coord,ident,tab,csrf,notice=''):
         parts.append('<article><h2>Programme hebdomadaire</h2>'+form(csrf,'plan',ident)+'<label>Mode<select name="mode">'+''.join(f'<option value="{m}" {"selected" if raw.get("mode")==m else ""}>{n}</option>' for m,n in [('idle','Pause'),('schedule','Automatique'),('diagnostic','Diagnostic')])+'</select></label><div class="days">')
         for key,label in zip(configuration.DAY_KEYS,DAYS):parts.append(switch(key,label,raw.get(key)))
         parts.append('</div><div class="fields">')
-        for key,label in [('start','Semaine · début'),('end','Semaine · fin'),('saturday_start','Samedi · début'),('saturday_end','Samedi · fin'),('sunday_start','Dimanche · début'),('sunday_end','Dimanche · fin'),('trigger','Heure du déclenchement')]:parts.append(field(key,label,raw.get(key,''),'time'))
+        for key,label in [('start','Semaine · début'),('end','Semaine · fin'),('saturday_start','Samedi · début'),('saturday_end','Samedi · fin'),('sunday_start','Dimanche · début'),('sunday_end','Dimanche · fin')]:parts.append(field(key,label,raw.get(key,''),'time'))
+        trigger=raw.get('trigger','21:00')
+        if isinstance(trigger,str) and len(trigger)==5:trigger+=':00'
+        parts.append(field('trigger','Première interrogation (heure : minute : seconde)',trigger,'time','step="1" required'))
         parts.append(field('booking_days_ahead','Jours à l’avance',raw.get('booking_days_ahead',4),'number','min="1" max="4" required')+'</div><h3>Préférences de places</h3>'+field('seat_url','Place principale (ID ou lien officiel)',raw.get('seat_url',''),extra='required')+field('favorites','Alternatives ordonnées (IDs séparés par des virgules)',','.join(map(str,raw.get('favorites',[]))))+'<p class="muted">Le moteur exige un créneau complet. Les plans officiels ne sont pas encore intégrés.</p><button>Enregistrer le planning</button></form></article>')
-        parts.append('<article><h2>Réservation ponctuelle</h2><p class="muted">Déclenchement programmé ; aucune réservation réelle au clic. Le mode Automatique est requis.</p>'+form(csrf,'job',ident)+'<div class="fields">'+field('at','Déclenchement', '', 'datetime-local','required')+field('date','Jour réservé',today,'date','required')+field('start','Début','','time','required')+field('end','Fin','','time','required')+'</div>'+field('seats','Places (IDs ou liens séparés par des virgules)',raw.get('seat_url',''),extra='required')+'<button>Ajouter</button></form>')
+        parts.append('<article><h2>Réservation ponctuelle</h2><p class="muted">Déclenchement programmé ; aucune réservation réelle au clic. Le mode Automatique est requis.</p>'+form(csrf,'job',ident)+'<div class="fields">'+field('at','Première interrogation', '', 'datetime-local','step="1" required')+field('date','Jour réservé',today,'date','required')+field('start','Début','','time','required')+field('end','Fin','','time','required')+'</div>'+field('seats','Places (IDs ou liens séparés par des virgules)',raw.get('seat_url',''),extra='required')+'<button>Ajouter</button></form>')
         for i,j in enumerate(raw.get('scheduled_jobs',[])):
-            parts.append('<div class="line"><span>'+e(j['date']+' · '+j['start']+' – '+j['end'])+'</span>'+form(csrf,'remove_job',ident)+hidden('index',i)+'<button class="secondary">Retirer</button></form></div>')
+            parts.append('<div class="line"><span>'+e(j['date']+' · '+j['start']+' – '+j['end']+' · lancement '+j['at'].replace('T',' '))+'</span>'+form(csrf,'remove_job',ident)+hidden('index',i)+'<button class="secondary">Retirer</button></form></div>')
         parts.append('</article><article><h2>Exceptions au planning</h2><p class="muted">Suspend une journée à venir sans annuler les réservations déjà confirmées.</p>')
         parts.append(form(csrf,'skip',ident)+field('date','Jour à ignorer',today,'date','required')+'<button>Ignorer cette journée</button></form>')
         for day in sorted(raw.get('skip_dates',[])):

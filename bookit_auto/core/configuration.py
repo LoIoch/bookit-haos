@@ -12,6 +12,11 @@ def hm(s):
         raise ValueError('invalid_time')
     return time.fromisoformat(s)
 
+def trigger_time(s):
+    if not isinstance(s,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?',s):
+        raise ValueError('invalid_time')
+    return time.fromisoformat(s)
+
 def options(raw, *, library_fixed=False):
     if not isinstance(raw,dict):raise ValueError('invalid_options')
     mode=raw.get('mode','idle')
@@ -31,7 +36,7 @@ def options(raw, *, library_fixed=False):
         days=set(legacy)
     jobs=job_plan.parse(raw.get('scheduled_jobs',[]),TZ)
     if mode=='schedule' and not days and not jobs:raise ValueError('select_days')
-    trigger=hm(raw.get('trigger','21:00'))
+    trigger=trigger_time(raw.get('trigger','21:00'))
     def interval(first,last,defaults,required):
         start,end=raw.get(first,defaults[0]),raw.get(last,defaults[1])
         if not start and not end and not required:return (None,None)

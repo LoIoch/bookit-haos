@@ -11,9 +11,9 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.9'
+VERSION = '1.0.0-beta.10'
 import report_web
-import scheduling, job_plan, booking_history
+import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
 import seat_resolver, manual_test, threading, checkin, ha_location, mail_import
 
@@ -96,6 +96,9 @@ def choose_interval(cfg,day,transport,events,opening=None):
         events.append({'test':'grid_retry','delay_seconds':delay,'reason':'opening_not_yet_visible'})
         clock.sleep(delay)
         if not scheduling.retry_allowed(opening,datetime.now(TZ),0):break
+    overlap=[r['state'] for r in rows if start is not None and end is not None and datetime.fromisoformat(r['start'])<end and start<datetime.fromisoformat(r['end'])]
+    reason='occupied' if 'reserved' in overlap else 'pending' if 'pending' in overlap else 'availability_unverified'
+    events.append({'test':'candidate_result','seat_id':cfg['ids']['seat_id'],'result':reason})
     events.append({'test':'booking','result':'requested_interval_unavailable' if slots else 'unavailable'})
     return None
 
@@ -122,15 +125,39 @@ def preparation_failure(exc,stage):
     if cart_step in ('add','update','duration'):info['cart_step']=cart_step
     return {**info,'test':'preparation_incident','stage':stage,'recoverable':recoverable}
 
+def discover_seat(seat,transport,events,live):
+    app.select_seat(seat)
+    try:seat_page=transport.call('GET',app.SEAT)
+    except (requests.RequestException,app.ProtocolError) as exc:
+        issue=preparation_failure(exc,'warmup');events.append({**issue,'seat_id':seat})
+        if live and issue['recoverable']:
+            events.append({'test':'candidate_result','seat_id':seat,'result':'temporary_error'});return None
+        raise
+    found,metadata=seat_resolver.detect(seat_page,seat);source='page'
+    if found is None and metadata.get('page_verified') and metadata.get('candidate_count')==0 and seat==159820:
+        found={'seat_id':159820,'eid':10407,'gid':2839,'lid':878};source='known_default'
+    events.append({'test':'seat_discovery',**metadata,'source':source if found else 'unresolved','ids':found,'seat_id':seat})
+    if found is None:
+        events.append({'test':'candidate_result','seat_id':seat,'result':'unsafe_response'})
+        events.append({'test':'booking','result':'seat_metadata_ambiguous' if metadata.get('candidate_count',0)>1 else 'seat_metadata_unresolved'})
+    return found
+
 def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
     deadline=clock.monotonic()+PREPARATION_RETRY_WINDOW
     restarts=0
-    for found in candidates:
+    for candidate_index,found in enumerate(candidates):
+        if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
+            events.append({'test':'booking','result':'recovery_deadline_passed'});return None
+        if set(found)=={'seat_id'}:
+            found=discover_seat(found['seat_id'],transport,events,live)
+            if found is None:continue
         cfg={**cfg,'ids':found};app.configure_seat(found)
         events.append({'test':'candidate_seat','seat_id':found['seat_id']})
         retry_opening=opening if live and len(candidates)==1 and ('job_id' not in cfg or (opening is not None and (day-opening.date()).days==4 and time(21)<=opening.time()<time(21,1))) else None
         first=True
         while True:
+            if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
+                events.append({'test':'booking','result':'recovery_deadline_passed'});return None
             stage='grid'
             try:
                 # A restart is exactly one fresh grid query, not another opening polling loop.
@@ -147,10 +174,13 @@ def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
             except (app.ProtocolError,engine.Stop,requests.RequestException) as exc:
                 incident=preparation_failure(exc,stage)
                 events.append({**incident,'seat_id':found['seat_id']})
-                if not live or not incident['recoverable'] or restarts>=len(PREPARATION_RETRY_DELAYS):
+                if not live or not incident['recoverable']:raise
+                if restarts>=len(PREPARATION_RETRY_DELAYS) or clock.monotonic()+PREPARATION_RETRY_DELAYS[restarts]>deadline:
+                    if candidate_index+1<len(candidates):
+                        events.append({'test':'candidate_result','seat_id':found['seat_id'],'result':'temporary_error'})
+                        break
                     raise
                 delay=PREPARATION_RETRY_DELAYS[restarts]
-                if clock.monotonic()+delay>deadline:raise
                 restarts+=1;first=False
                 events.append({'test':'preparation_retry','attempt':restarts,'delay_seconds':delay,'stage':stage,'code':incident['code']})
                 clock.sleep(delay)
@@ -159,6 +189,8 @@ def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
 
 def perform(cfg,root,events,now,live=False,opening=None):
     day=target_for(opening or now,cfg)
+    if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
+        events.append({'test':'booking','result':'recovery_deadline_passed'});return
     if live and exists(root/'bookings'/(day.isoformat()+'.json')):
         events.append({'test':'booking_confirmation','result':'duplicate_guard'});return
     app.select_seat(cfg['ids']['seat_id'])
@@ -185,21 +217,28 @@ def perform(cfg,root,events,now,live=False,opening=None):
             transport=diag.BookitDryRun(c.session,events)
             candidates=[]
             with scheduling.phase(events,'warmup'):
-                for seat in cfg.get('candidate_seats',(cfg['ids']['seat_id'],)):
-                    app.select_seat(seat)
-                    seat_page=transport.call('GET',app.SEAT)
-                    found,metadata=seat_resolver.detect(seat_page,seat)
-                    source='page'
-                    if found is None and metadata.get('page_verified') and metadata.get('candidate_count')==0 and seat==159820:
-                        found={'seat_id':159820,'eid':10407,'gid':2839,'lid':878};source='known_default'
-                    events.append({'test':'seat_discovery',**metadata,'source':source if found else 'unresolved','ids':found,'seat_id':seat})
-                    if found is None:
-                        events.append({'test':'booking','result':'seat_metadata_ambiguous' if metadata.get('candidate_count',0)>1 else 'seat_metadata_unresolved'});continue
-                    candidates.append(found)
+                seats=cfg.get('candidate_seats',(cfg['ids']['seat_id'],))
+                for i,seat in enumerate(seats):
+                    if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
+                        events.append({'test':'booking','result':'recovery_deadline_passed'});return
+                    found=discover_seat(seat,transport,events,live)
+                    if found:
+                        candidates.append(found)
+                        # Avoid preflighting all alternatives if we are close to opening.
+                        # They are verified just before use, not trusted from a stale cache.
+                        for alternative in seats[i+1:]:
+                            if opening is not None and opening.timestamp()-datetime.now(TZ).timestamp()>18:
+                                item=discover_seat(alternative,transport,events,live)
+                                if item:candidates.append(item)
+                            else:candidates.append({'seat_id':alternative})
+                        break
             if not candidates:return
             if opening is not None:
                 with scheduling.phase(events,'wait_opening'):
-                    allowed=scheduling.wait_open(opening,lambda:datetime.now(TZ),sleep=clock.sleep)
+                    current=datetime.now(TZ)
+                    if cfg.get('recovery_deadline') and current>=opening:
+                        allowed=current<datetime.fromisoformat(cfg['recovery_deadline'])
+                    else:allowed=scheduling.wait_open(opening,lambda:datetime.now(TZ),sleep=clock.sleep)
                 if not allowed:
                     events.append({'test':'booking','result':'opening_window_missed'});return
                 events.append({'test':'opening_reached','delay_ms':round((datetime.now(TZ).timestamp()-opening.timestamp())*1000)})
@@ -210,6 +249,10 @@ def perform(cfg,root,events,now,live=False,opening=None):
                 r=engine.auth_start(app,transport,b)
                 r=app.auth(transport,r,allow_password=False,consent_handler=lambda p:known_consent(transport,p,cfg,events))
                 payload=engine.checkout_data(app,r)
+            if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
+                events.append({'test':'booking','result':'recovery_deadline_passed'});return
+            if 'manual_day' in cfg and start<=datetime.now(TZ).replace(tzinfo=None):
+                events.append({'test':'booking','result':'manual_start_passed'});return
             events.append({'test':'bookit_checkout_ready','result':'success','confirmation_sent':False})
             # Never persist Bookit cart or LibAuth transaction cookies. Final confirmation is never replayed.
             if live:
@@ -220,10 +263,10 @@ def perform(cfg,root,events,now,live=False,opening=None):
             allowed={'sso_not_reused','consent_declined','auth_page','http_error','saml_form','redirect_limit','post_redirect','unknown_host','final_forbidden','post_forbidden','server_retry_after'}
             events.append({'test':'bookit_stop','code':e.code if e.code in allowed else 'other','http_status':e.status,'retry_after_present':e.retry_after})
             if e.code=='sso_not_reused':cache.reset()
-        except AuthError:
-            cache.reset();events.append({'test':'auth_stop','result':'not_confirmed'})
+        except AuthError as exc:
+            cache.reset();events.append({'test':'auth_stop','result':'not_confirmed','retryable':exc.retryable,'http_status':exc.status,'retry_after_present':exc.retry_after})
         except engine.Stop as exc:events.append(engine.stop_event(exc))
-        except requests.RequestException as exc:events.append({'test':'network','result':'timeout' if isinstance(exc,requests.Timeout) else 'error'})
+        except requests.RequestException as exc:events.append({'test':'network','result':'timeout' if isinstance(exc,requests.Timeout) else 'error','retryable':isinstance(exc,(requests.Timeout,requests.ConnectionError)) and not isinstance(exc,requests.exceptions.SSLError)})
     finally:c.session.close()
 
 class PersistentEvents(list):
@@ -263,18 +306,58 @@ class PersistentEvents(list):
         # Keep the add-on log compact; detailed reports live in the exported archive.
         print(json.dumps({k:v for k,v in self.document(True).items() if k!='events'},ensure_ascii=False),flush=True)
 
+def cycle_outcome(events,root,day,expected_seats=None):
+    if any(e.get('test')=='booking_result' and e.get('result')=='confirmed' for e in events):return 'confirmed'
+    if exists(root/'bookings'/(day.isoformat()+'.json')) or any(e.get('test')=='booking_confirmation' and e.get('result')=='sending_once' for e in events):return 'submission_unknown'
+    terminal=next((e for e in reversed(events) if e.get('test') in ('bookit_stop','auth_stop','network','local_error','booking_confirmation','booking')), {})
+    if terminal.get('test')=='local_error':
+        # A cleanup exception must not turn a known refusal into a retryable result.
+        terminal=next((e for e in reversed(events) if e.get('test') in ('bookit_stop','auth_stop','network')),terminal)
+    kind=terminal.get('test');code=terminal.get('code');result=terminal.get('result')
+    if kind=='auth_stop':return 'temporary_error' if terminal.get('retryable') else 'auth_required'
+    if kind=='network':return 'temporary_error' if terminal.get('retryable') else 'unsafe_response'
+    if kind=='local_error':return 'storage_error' if terminal.get('storage_error') else 'local_error'
+    if kind=='booking_confirmation':return 'cancelled' if result=='cancelled' else 'submission_unknown'
+    if kind=='bookit_stop':
+        if terminal.get('retry_after_present') or terminal.get('http_status')==429:return 'refused'
+        if code in ('booking_limit','server_refused'):return 'refused'
+        if code=='sso_not_reused':return 'temporary_error'
+        if code in RECOVERABLE_CART_CODES or code=='http_error' and terminal.get('http_status') in (408,500,502,503,504):return 'temporary_error'
+        return 'unsafe_response'
+    if result=='opening_window_missed':return 'opening_window_missed'
+    if result in ('manual_start_passed','recovery_deadline_passed'):return 'expired'
+    candidates={e['seat_id']:e['result'] for e in events if e.get('test')=='candidate_result'}
+    if candidates:
+        states=set(candidates.values())
+        if states=={'occupied'}:return 'occupied' if expected_seats is None or set(expected_seats)<=set(candidates) else 'availability_unverified'
+        if 'temporary_error' in states:return 'temporary_error'
+        if 'pending' in states:return 'pending'
+        if 'availability_unverified' in states:return 'availability_unverified'
+        if 'unsafe_response' in states:return 'unsafe_response'
+    return 'unavailable'
+
 def run_once(cfg,root,now,live=False,opening=None):
     worker_started=datetime.now(TZ).isoformat()
     events=PersistentEvents(root,now,live,cfg['retention'])
     if 'dispatch_diagnostic' in cfg:
         events.append({'test':'worker_dispatch',**cfg['dispatch_diagnostic'],'worker_started_at':worker_started})
+    if 'recovery_cycle' in cfg:events.append({'test':'recovery_cycle','cycle':cfg['recovery_cycle'],'previous_reason':cfg.get('recovery_previous_reason')})
     if 'job_id' in cfg:events.append({'test':'scheduled_job','id':cfg['job_id']})
     elif 'manual_day' in cfg:events.append({'test':'manual_test','real':live})
     day=target_for(opening or now,cfg);start,end=interval_for(day,cfg)
     events.append({'test':'run_started','target_date':day.isoformat(),'opening':opening.isoformat() if opening else None,'seat_id':cfg['ids']['seat_id'],'start':start.strftime('%H:%M') if start else None,'end':end.strftime('%H:%M') if end else None})
     try:perform(cfg,root,events,now,live,opening)
-    except Exception as exc:events.append({'test':'local_error','result':'stopped','exception_type':type(exc).__name__})
-    finally:events.finish()
+    except Exception as exc:events.append({'test':'local_error','result':'stopped','exception_type':type(exc).__name__,'storage_error':isinstance(exc,OSError)})
+    finally:
+        journal=recovery.read(Path(cfg['recovery_path'])) if cfg.get('recovery_path') else None
+        outcome=cycle_outcome(events,root,day,journal['intent']['seats'] if journal else None) if live else 'unavailable'
+        if live and cfg.get('recovery_path'):
+            row=recovery.finish(Path(cfg['recovery_path']),root,outcome,datetime.now(TZ))
+            if row:
+                events.append({'test':'cycle_result','result':outcome,'cycle':row['cycle'],'state':row['state'],'reason':row['reason'],'last_reason':row.get('last_reason'),'next_at':row['due_at'] if row['state']=='waiting' else None})
+                outcome=row['reason']
+        events.finish()
+    return outcome
 
 def public_status(cfg,root):
     now=datetime.now(TZ)

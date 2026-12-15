@@ -1,3 +1,11 @@
+# 1.0.0-beta.10
+
+- Reprise complète persistante après anomalie temporaire ou interruption avant la confirmation : jusqu’à trois cycles (initial, +30 s, +60 s), fenêtre bornée à cinq minutes. Le verrou de planification devient un journal durable sans secrets ; les anciens verrous ne sont jamais rejoués. Remplacement d’un pool de processus défaillant et récupération après redémarrage dans la fenêtre. La soumission définitive reste strictement unique.
+- Distinction entre chevauchement explicitement occupé, attente temporaire, disponibilités non vérifiables, refus et expiration. Reprise des alternatives, admission d’un lancement retardé et rapport du coordinateur si la fenêtre expire sans lancement.
+- Réduction des pré-vérifications de places secondaires quand l’ouverture approche ; aucune suppression des étapes obligatoires du protocole Bookit.
+- Accueil compact : sept jours avec codes directement visibles, historique repliable, incidents résumés ; détails IMAP et incidents dans Diagnostics/Réglages. État de reprise persistant visible dans Accueil/Diagnostics.
+- 207 tests hors ligne. Réservation réelle et validation visuelle HAOS encore à faire ; refonte complète du calendrier, réservation immédiate et modification/annulation des réservations restent dans ROADMAP.md.
+
 # 1.0.0-beta.9
 
 - Reprise bornée de la préparation (grille/panier) après anomalies transitoires : maximum deux reprises, avec nouvelle grille et nouveaux checksums. Aucun rejeu SSO ou confirmation finale ; refus explicites, limites, créneaux occupés/en attente et Retry-After restent bloquants.

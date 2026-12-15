@@ -14,7 +14,8 @@ AUTH_HOSTS = {"my.uliege.be", "idp.uliege.be"}
 HTML_ACCEPT = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1"
 
 class AuthError(RuntimeError):
-    pass
+    def __init__(self,message,*,retryable=False,status=None,retry_after=False):
+        super().__init__(message);self.retryable=retryable;self.status=status;self.retry_after=retry_after
 
 
 def checked_url(url: str) -> str:
@@ -52,9 +53,10 @@ class Client:
                     method, url, data=data, timeout=(15, 45), allow_redirects=False,
                     headers={"Accept": HTML_ACCEPT},
                 )
-            except requests.RequestException:
+            except requests.RequestException as exc:
                 raise AuthError(
-                    "Échec réseau (connexion ou délai dépassé)."
+                    "Échec réseau (connexion ou délai dépassé).",
+                    retryable=isinstance(exc,(requests.Timeout,requests.ConnectionError)) and not isinstance(exc,requests.exceptions.SSLError)
                 ) from None
             if r.status_code in (301, 302, 303, 307, 308) and "Location" in r.headers:
                 target = checked_url(urljoin(url, r.headers["Location"]))
@@ -67,7 +69,9 @@ class Client:
                 url = target
                 continue
             if r.status_code >= 400:
-                raise AuthError(f"Le serveur a répondu HTTP {r.status_code}.")
+                retry_after=bool(r.headers.get("Retry-After"))
+                raise AuthError(f"Le serveur a répondu HTTP {r.status_code}.",status=r.status_code,
+                                retryable=r.status_code in (408,500,502,503,504) and not retry_after,retry_after=retry_after)
             return r
         raise AuthError("Trop de redirections ; la connexion n’a pas abouti.")
 

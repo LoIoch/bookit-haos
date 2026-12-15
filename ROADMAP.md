@@ -1,16 +1,31 @@
-# Feuille de route après 1.0.0-beta.1
+# Bookit Auto — suite du projet
 
-| Priorité | Sujet | Prérequis / risque |
-|---|---|---|
-| P0 | Validation sur une installation HAOS en pause, Ingress, MQTT, import IMAP centralisé | HAOS et broker non disponibles ici ; tester les vrais en-têtes d'alias et le template |
-| P0 | Check-out / annulation autorisés | Réponse métier explicite de la procédure officielle ; tests simulés et contrôle réel volontaire par le titulaire |
-| P0 | Reprise après perte du WebSocket IMAP | Récupération autorisée des messages non reçus via intégration ou boîte dédiée ; déduplication et ordre |
-| P1 | Journal complet SQLite et cycle de vie avec plusieurs opérations par date | Migration transactionnelle des anciens verrous, identité exacte de chaque réservation, réconciliation des réponses incertaines |
-| P1 | Décaler l'arrivée / libérer la place / remplacer sa réservation | Procédure officielle confirmée et compensation prudente ; jamais de contournement de quota ou de session |
-| P1 | Plans cliquables et groupes favoris | Vraie correspondance plan / IDs / prises ; import d'un catalogue vérifié. Liens vers plans disponibles actuellement |
-| P1 | Catalogue prérempli des bibliothèques | Vérifier les lids, zones et coordonnées publiques ; tester la présence sur place |
-| P1 | Boutons HA et notifications facultatives | Contrat de check-out, ACL MQTT, commandes non retenues ; préférences individuelles |
-| P2 | Vue statistiques agrégées, export ICS, calendrier plus riche | Données locales et pièces jointes autorisées ; aucun besoin de Google Calendar pour l'instant |
-| P2 | Consultation de disponibilités périodique optionnelle | Autorisation et limites explicites du service, arrêt automatique, pas de monopolisation ni de rafale ; la bêta ne propose que la consultation unique |
-| P2 | Redémarrage plus rapide du pool, métriques CPU/RAM/disque sur HAOS | Mesurer sur le vieux PC portable ; le benchmark synthétique ne mesure pas Bookit réel |
-| Non retenu | Réservation alternée de deux places avec un compte, maintien de place pour un autre, check-in sans présence établie | Incompatible avec l'usage équitable et la confirmation de présence réelle |
+Le moteur doit effectuer des réservations réellement souhaitées, avec l'accord du titulaire. Aucune confirmation incertaine ne doit être rejouée tant que son état n'est pas réconcilié avec Bookit. Le service reste seul décisionnaire pour les limites, créneaux, délais et confirmations.
+
+## Étape 1 — fiabilité (beta.10, implémentée ; validation sur HAOS à effectuer)
+
+- Reprises de préparation rapides, puis reprises complètes persistantes à 30 et 60 secondes, fenêtre totale de 5 minutes. État de récupération conservé sous les verrous de planification existants.
+- Résultat explicite par place : occupée (chevauchement marqué par la grille), en attente, non vérifiée, exception technique. Aucun résultat « pris par quelqu'un d'autre » inféré d'une grille vide.
+- Ordre des favoris, nouvelles vérifications et protection d'une seule soumission réelle par compte/date. Pas de relance contre un refus explicite, une limite, un Retry-After ou une identité incohérente. Pas de rejeu d'une ancienne tentative.
+- Codes en haut de l'accueil, diagnostics IMAP hors accueil ; erreurs visibles y compris après réussite.
+- Vérification réelle à l'ouverture, chronométrage et analyse des rapports de plusieurs comptes. Aucun test hors ligne ne peut garantir disponibilité, fonctionnement serveur ou réseau réel. Un processus totalement bloqué ne fait pas l'objet d'un arrêt arbitraire pendant une soumission.
+
+## Étape 2 — UX centrée sur le calendrier et réservation immédiate
+
+- Le calendrier doit être le point d'entrée unique pour voir et modifier les intentions par date, supprimer une intention et voir l'état réel connu, la place, les horaires, le code et l'état de check-in. Préremplissage hebdomadaire sous une action compacte, plutôt qu'un second planning redondant.
+- Le bouton « Réserver maintenant » doit demander uniquement la date du créneau, l'heure de début/fin et les places souhaitées. Vérifier la fenêtre réellement ouverte (J+4 à partir de 21 h), consentement et état des gardes. Appliquer le même moteur de reprises, sans occuper un travailleur pendant le délai ; sauvegarder l'intention explicite pour récupération bornée. Éviter la programmation d'une heure de lancement pour de nouvelles réservations ponctuelles ; conserver les anciennes tâches déjà saisies jusqu'à exécution ou retrait.
+- Calendrier : différencier annulation d'une intention locale et annulation réelle sur Bookit, afficher explicitement les opérations en cours/échouées. Comptes et préférences distincts, horaire global dans Réglages.
+- Limiter les redondances, garder l'accueil centré sur les codes et prochaines réservations ; détails techniques et IMAP dans Diagnostics, avec lien direct puis export tous comptes. Tester bureau/mobile avec captures visuelles, pas uniquement HTML généré.
+
+## Étape 3 — gestion d'une réservation existante
+
+- Étudier les captures authentiques des parcours de check-out de présence et d'annulation, distincts du POST de confirmation de réservation nommé `checkout`. Vérifier les méthodes, le contrôle d'identité/réservation, les réponses positives, les conséquences (une annulation peut libérer immédiatement la place), la politique du service, l'état après erreur et les possibilités d'une modification officielle.
+- Développer une lecture fiable des réservations réelles sous authentification si le parcours officiel le permet. Réconcilier une confirmation incertaine à partir de preuves (confirmation Bookit ou mail exact), jamais en supposant qu'une absence de réponse signifie un refus.
+- Ne pas annuler ou faire le check-out d'une réservation valide avant de savoir ce que le flux officiel permet ; proposer une modification directe si disponible. Si seule annulation + nouvelle réservation est possible, expliquer le risque réel de perte et demander une confirmation explicite, vérifier la réponse, protéger chaque opération avec son propre journal durable. Ne pas faire de « réservation » temporaire anonyme pour empêcher d'autres usagers de réserver pendant un remplacement.
+- Adapter la gestion historique/code IMAP aux versions d'une réservation. Ne pas effacer l'ancien verrou ou code pour permettre une nouvelle soumission sans preuve de l'annulation effective et de la politique de réservation du service.
+
+## Étape 4 — optimisation mesurée et alertes de disponibilité
+
+- Analyser les traces réelles des échanges avant et après ouverture. Le test réussi beta.7 du 15 décembre comporte 18 réponses HTTP : deux de préparation avant ouverture, quatre appels publics (grille, ajout, mise à jour, temps/redirection), onze échanges du parcours Bookit/SSO et une confirmation. Les appels publics de grille/panier ne transmettent pas les cookies du compte Bookit. Ne pas supposer que le panier public donne un verrou garanti ou que tous les jetons peuvent être anticipés/cachés.
+- Vérifier les requêtes strictement nécessaires et mesurer les gains réels ; le moteur saute déjà la mise à jour du panier si la durée obtenue est exactement celle demandée. Optimiser uniquement les étapes vérifiées, sans court-circuit de l'authentification ou de limites.
+- Étudier ultérieurement un mécanisme optionnel d'alerte sur libération d'un créneau vraiment souhaité, respectueux des limites et de la cadence autorisée du service. Pas de surveillance agressive ou de réservation spéculative. La réservation automatique après libération devra rester explicite, bornée et vérifiée.

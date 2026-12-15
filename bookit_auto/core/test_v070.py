@@ -57,7 +57,9 @@ class V070(unittest.TestCase):
     def test_fallback_only_before_cart(self):
         seen,cart,submit,ev=self.exercise_candidates('second');self.assertEqual(seen,[159820,171974]);self.assertEqual((cart,submit),(1,1));self.assertEqual(next(x for x in ev if x.get('test')=='selected_slot')['seat_id'],171974)
     def test_first_free_stops(self):
-        self.assertEqual(self.exercise_candidates('first')[:3],([159820],1,1))
+        seen,cart,submit,events=self.exercise_candidates('first')
+        self.assertEqual((seen,cart,submit),([159820],1,1))
+        self.assertEqual([e['seat_id'] for e in events if e.get('test')=='seat_discovery'],[159820])
     def test_no_free_no_cart(self):
         self.assertEqual(self.exercise_candidates('none')[:3],([159820,171974],0,0))
     def test_limit_no_fallback(self):

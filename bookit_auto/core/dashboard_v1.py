@@ -5,7 +5,7 @@ from html import escape
 from datetime import datetime,date,timedelta
 from pathlib import Path
 import hmac,secrets,sqlite3,json,re,shutil,tempfile,threading
-import accounts,haos,booking_history,checkin,report_web,configuration,libraries,mail_import,calendar_v1,job_plan
+import accounts,haos,booking_history,checkin,report_web,configuration,libraries,mail_import,calendar_v1,job_plan,recovery
 from persistence import exists
 
 CSS=Path(__file__).with_name('dashboard_v1.css').read_text()
@@ -35,7 +35,7 @@ def imap_panel(store,coord,ident):
     last=status.get('mail_last_at') or '—';reason=reasons.get(status.get('mail_reason'),'—')
     return '<article><h2>Import automatique IMAP</h2><p><strong>'+e(connection)+'</strong> · '+e('filtre par identifiant' if entry else 'sans identifiant · rapprochement par réservation')+'</p><div class="fields"><p>Dernier événement : '+e(last)+'</p><p>Dernier résultat : '+e(result)+'</p><p>Motif : '+e(reason)+'</p><p>Événements depuis le démarrage : '+e(status.get('mail_received',0))+'</p><p>Ajoutés depuis le démarrage : '+e(status.get('mail_count',0))+'</p><p>Messages traités (compte) : '+e(counts.get('applied',0))+'</p><p>En attente : '+e(counts.get('pending',0))+'</p><p>À vérifier : '+e(counts.get('review',0))+'</p><p>Non attribués (tous comptes) : '+e(common.get('pending',0))+'</p><p>Ambigus / à vérifier (tous comptes) : '+e(common.get('review',0))+'</p></div><p class="muted">Compteurs de réception globaux ; file persistante du compte sélectionné. Les événements manqués pendant un arrêt ne sont pas rejoués.</p></article>'
 
-def incidents_panel(store,items,ident,now):
+def incidents_panel(store,items,ident,now,compact=False):
     rows=[]
     cutoff=(now.date()-timedelta(days=7)).strftime('%Y%m%d')
     for account in items:
@@ -43,9 +43,28 @@ def incidents_panel(store,items,ident,now):
         for name,summary in report_web.read_incidents(root,cutoff):rows.append((name,account,summary))
     if not rows:return ''
     rows.sort(key=lambda r:r[0],reverse=True)
+    if compact:
+        name,account,s=rows[0]
+        return '<article class="incident-card" role="alert"><div class="line"><div><strong>'+e(len(rows))+' incident(s) récent(s) · '+e(account['label'])+' · '+e(s['label'])+'</strong><p>'+e('; '.join(dict.fromkeys(s['incidents'])))+'</p></div><a href="'+e(url(ident,'diagnostics'))+'">Diagnostics</a></div></article>'
     parts=['<article class="incident-card" role="alert"><h2>Incidents récents · tous les comptes</h2>']
     for name,account,s in rows[:8]:
         parts.append('<div class="line"><div><strong>'+e(account['label'])+' · '+e(s['label'])+'</strong><p>'+e(short_day(s['target']))+' — '+e('; '.join(dict.fromkeys(s['incidents'])))+'</p><small>'+e(report_web.date_label(s['time']))+' · '+e(s['retries'])+' reprise(s)</small></div><a href="./?'+e(urlencode({'account':account['id'],'report':name}))+'">JSON</a></div>')
+    return ''.join(parts)+'</article>'
+
+def recovery_panel(root,now,compact=False):
+    rows=recovery.recent(root,now,limit=1 if compact else 8)
+    if not rows:return ''
+    parts=['<article><h2>'+('Dernière tentative' if compact else 'Reprises complètes')+'</h2>']
+    for row in rows:
+        wanted=row['intent'];status=row['state'];reason=row.get('reason') or row.get('previous_reason')
+        label={'running':'En cours','waiting':'Nouvelle tentative prévue','finished':report_web.CYCLE_LABELS.get(reason,'Terminée')}[status]
+        details=report_web.CYCLE_LABELS.get(reason,'')
+        if row.get('last_reason'):details=report_web.CYCLE_LABELS.get(row['last_reason'],details)
+        style='incident-card' if status=='waiting' or status=='finished' and reason not in ('confirmed','cancelled') or row['cycle']>1 else ''
+        parts.append('<div class="line '+style+'"><div><strong>'+e(short_day(wanted['date']))+' · '+e(label)+'</strong><p>'+e(wanted['start']+' – '+wanted['end'])+' · cycle '+e(row['cycle'])+'/'+e(recovery.MAX_CYCLES)+'</p>')
+        if details and details!=label:parts.append('<small>'+e(details)+'</small>')
+        if status=='waiting':parts.append('<p><strong>Reprise à '+e(report_web.date_label(row['due_at']))+'</strong></p>')
+        parts.append('</div></div>')
     return ''.join(parts)+'</article>'
 
 MONTHS=('janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre')
@@ -103,6 +122,28 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
         parts.append(form(csrf,action,ident)+hidden('date',ds)+hidden('calendar','1')+'<button class="secondary">'+('Rétablir cette journée' if action=='unskip' else 'Ignorer cette journée')+'</button></form>')
     return ''.join(parts)+'</div></article>'
 
+def next_days_panel(ident,root,history,status,now):
+    bookings={r['date']:r for r in history};plans={}
+    for plan in status['plans']:plans.setdefault(plan['target'],plan)
+    parts=['<article><div class="calendar-header"><h2>Les 7 prochains jours</h2><a href="'+e(url(ident,'planning'))+'">Voir le calendrier</a></div><div class="week-cards">']
+    for i in range(7):
+        day=now.date()+timedelta(days=i);ds=day.isoformat();row=bookings.get(ds);plan=plans.get(ds)
+        style='';label='Aucune réservation';hours='';code=''
+        if row:
+            cancelled=exists(root/'cancellations'/(ds+'.json'))
+            confirmed=row['state']=='confirmed' and not cancelled
+            label='Annulée' if cancelled else 'Confirmée' if confirmed else 'À vérifier'
+            style='booked' if confirmed else 'attention'
+            hours=row['start']+' – '+row['end']
+            code=row['checkin_code'] or 'Code en attente' if confirmed else ''
+            place='Place '+seat_label(row)
+        elif plan:
+            label='À réserver';hours=plan['start']+' – '+plan['end'];style='habitual'
+            place='Lancement '+short_day(plan['opening'][:10])+' · '+plan['opening'][11:19]
+        else:place=''
+        parts.append('<a class="calendar-day '+style+(' today' if i==0 else '')+'" href="'+e(url(ident,'planning',day=ds))+'#calendar"><small>'+('Aujourd’hui' if i==0 else DAYS[day.weekday()][:3])+'</small><strong>'+e(day.strftime('%d/%m'))+'</strong><span class="cal-time">'+e(hours)+'</span><small>'+e(label)+'</small><small>'+e(place)+'</small>'+('<span class="booking-code">'+e(code)+'</span>' if code else '')+'</a>')
+    return ''.join(parts)+'</div></article>'
+
 def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
     items=store.list();a=next((x for x in items if x['id']==ident),items[0]);ident=a['id'];root=store.root_for(ident);raw=a['raw'];now=datetime.now(configuration.TZ)
     try:cfg=accounts.validate(raw);status=haos.public_status(cfg,root)
@@ -121,7 +162,8 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
     if busy:parts.append('<p class="notice">Opération en cours — configuration verrouillée pour ce compte.</p>')
     if tab=='home':
         parts.append(header('Bonjour, '+a['label'],'État local des réservations et prochaines actions.'))
-        parts.append(incidents_panel(store,items,ident,now))
+        parts.append(incidents_panel(store,items,ident,now,compact=True))
+        parts.append(next_days_panel(ident,root,history,status,now))
         parts.append('<div class="summary"><article><span class="eyebrow">AUJOURD’HUI</span>')
         if current:
             cancelled=exists(root/'cancellations'/(today+'.json'));state='Annulée par e-mail' if cancelled else ('Confirmée' if current['state']=='confirmed' else 'Résultat incertain')
@@ -130,10 +172,8 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
             if not cancelled and current['state']=='confirmed':parts.append('<a class="button secondary" href="https://bookit.lib.uliege.be/r/checkin" target="_blank" rel="noopener noreferrer">Check-in officiel</a> <a class="button secondary" href="https://bookit.lib.uliege.be/r/checkout" target="_blank" rel="noopener noreferrer">Check-out officiel</a>')
         else:parts.append('<h2>Aucune réservation connue</h2><p>Les réservations non importées ne sont pas visibles.</p>')
         parts.append('</article><article><span class="eyebrow">AUTOMATISATION</span><h2>'+e({'idle':'En pause','schedule':'Active','diagnostic':'Diagnostic'}.get(status['mode'],'À vérifier'))+'</h2><p>'+e(result or 'En attente')+'</p><a class="button secondary" href="'+e(url(ident,'planning'))+'">Modifier le planning</a></article></div>')
-        parts.append('<h2>Prochaines actions</h2><article>')
-        for p in status['plans'][:10]:parts.append(f'<div class="line"><strong>{e(short_day(p["target"]))}</strong><span>{e(p["start"])} – {e(p["end"])}</span><small>{e(short_day(p["opening"][:10]))} à {e(p["opening"][11:19])} · {e(p["kind"])}</small></div>')
-        if not status['plans']:parts.append('<p class="muted">Aucune action planifiée.</p>')
-        parts.append('</article>'+imap_panel(store,coord,ident)+'<h2>Historique local</h2><article>')
+        parts.append(recovery_panel(root,now,compact=True))
+        parts.append('<article><details><summary><strong>Historique et gestion des codes</strong></summary>')
         for r in history[:60]:
             state='Annulée' if exists(root/'cancellations'/(r['date']+'.json')) else {'confirmed':'Confirmée','submitted_or_unknown':'Incertaine'}.get(r['state'],'Inconnue');parts.append(f'<div class="line"><strong>{e(short_day(r["date"]))}</strong><span>{e(r["start"])} – {e(r["end"])} · {e(seat_label(r))}</span><small>{e(state)}</small></div>')
             parts.append('<p><strong>Code : '+e(r['checkin_code'] or 'Non enregistré')+'</strong></p>')
@@ -141,7 +181,7 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
                 parts.append(form(csrf,'code',ident)+hidden('date',r['date'])+field('code','Code reçu',r['checkin_code'],extra='required maxlength="32" autocomplete="off"')+'<button class="secondary">Enregistrer le code</button></form>')
                 if r['checkin_code']:parts.append(form(csrf,'delete_code',ident)+hidden('date',r['date'])+switch('confirm_delete','Confirmer la suppression du code')+'<button class="secondary">Supprimer le code</button></form>')
         for day in booking_history.invalid_guards(root,history):parts.append(f'<p class="notice">Protection illisible : {e(day)} — aucune nouvelle réservation.</p>')
-        parts.append('</article>')
+        parts.append('</details></article>')
     elif tab=='planning':
         parts.append(header('Planning','Horaire récurrent et réservations ponctuelles.'))
         parts.append(calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy))
@@ -187,6 +227,8 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
         parts.append('<article><h2>Boîte centralisée & MQTT</h2>'+form(csrf,'settings',ident)+switch('imap_enabled','Activer l’import IMAP',store.imap_enabled())+field('entry','Identifiant IMAP (facultatif)',store.setting('imap_entry'))+switch('imap_forwarded','Autoriser les mails transférés du dossier bookit de confiance',store.setting('imap_forwarded')=='on')+switch('mqtt','Publier les capteurs MQTT',store.setting('mqtt')=='on')+'<p class="muted">Une seule boîte, attribution par date, lieu, place et horaires. Aucun alias requis. Autoriser les transferts uniquement si le dossier bookit est alimenté par des règles de confiance. Réglages appliqués sans redémarrage.</p><button>Enregistrer</button></form></article>'+imap_panel(store,coord,ident))
     else:
         parts.append(header('Diagnostics','Rapports et temps de réponse — aucune donnée de session.'))
+        parts.append(recovery_panel(root,now))
+        parts.append(incidents_panel(store,items,ident,now))
         parts.append('<article><h2>Exporter les diagnostics</h2><p>Tous les rapports conservés de tous les comptes, séparés par compte dans une seule archive. Ni identifiants de connexion, ni fichiers de codes, ni sessions.</p><a class="button secondary" href="./?export=reports">Télécharger tous les diagnostics (ZIP)</a></article>')
         parts.append(imap_panel(store,coord,ident))
         for p in sorted((root/'reports').glob('*.json'),reverse=True)[:30]:
@@ -219,6 +261,11 @@ def mutate(store,coord,f):
         with coord.lock:
             if coord.active:raise ValueError('account_busy')
             store.set_booking_trigger(f['trigger'])
+            now=datetime.now(configuration.TZ)
+            for account in store.list():
+                try:cfg=accounts.validate(account['raw'])
+                except ValueError:continue
+                recovery.cancel_changed(store.root_for(account['id']),cfg,now)
         return ident,'settings'
     if action=='settings':
         entry=f.get('entry','').strip()

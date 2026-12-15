@@ -31,6 +31,19 @@ FAILURES.update({
     'cart_invalid_duration_options':'Panier : options de durée non reconnues',
     'cart_duration_unavailable':'Panier : fin demandée non autorisée',
 })
+CYCLE_LABELS={
+    'confirmed':'Réservation confirmée','submission_unknown':'Confirmation incertaine — vérifier Bookit',
+    'occupied':'Toutes les places demandées vérifiées sont occupées','pending':'Créneau temporairement en attente',
+    'availability_unverified':'Disponibilités non vérifiables ou créneau incomplet',
+    'temporary_error':'Incident temporaire','worker_interrupted':'Processus interrompu avant résultat',
+    'opening_window_missed':'Fenêtre initiale dépassée','retry_exhausted':'Reprises épuisées — réservation non confirmée',
+    'expired':'Délai de reprise dépassé','refused':'Refus ou limitation Bookit',
+    'dispatch_missed':'Tentative non lancée — fenêtre dépassée',
+    'auth_required':'Authentification à vérifier','unsafe_response':'Réponse non reconnue — vérification requise',
+    'configuration_changed':'Planning modifié ou mis en pause','local_error':'Erreur locale',
+    'storage_error':'Stockage indisponible — aucune nouvelle soumission',
+    'unavailable':'Réservation non confirmée','cancelled':'Tentative annulée',
+}
 CSS=Path(__file__).with_name('dashboard.css').read_text(encoding='utf-8')
 
 def valid_report_name(name):return bool(NAME.fullmatch(name))
@@ -88,7 +101,20 @@ def summarize(report):
     elif not report.get('complete'):label,kind='En cours ou interrompu','warn'
     elif ready and report.get('mode')=='diagnostic':label,kind='Diagnostic réussi','ok'
     else:label,kind=FAILURES.get(terminal.get('code') or terminal.get('result'),'Non confirmé'),'bad'
+    cycle=next((e for e in reversed(events) if e.get('test')=='cycle_result'),{})
+    run=next((e for e in events if e.get('test')=='recovery_cycle'),{})
+    if cycle:
+        cause=CYCLE_LABELS.get(cycle.get('reason'),'Non confirmé')
+        if cycle.get('state')=='waiting':label,kind='Nouvelle tentative prévue · '+cause,'warn'
+        elif cycle.get('reason')=='confirmed':label,kind='Réservation confirmée','ok'
+        elif cycle.get('reason')=='submission_unknown':label,kind=cause,'warn'
+        elif cycle.get('state')=='finished':label,kind=cause,'bad'
+        if cycle.get('last_reason'):label+=' · '+CYCLE_LABELS.get(cycle['last_reason'],'Incident')
     incidents=[]
+    if run.get('cycle',1)>1:incidents.append('Reprise complète n°'+str(run['cycle'])+' · '+CYCLE_LABELS.get(run.get('previous_reason'),'Incident précédent'))
+    if any(e.get('test')=='worker_interrupted' for e in events):incidents.append('Processus interrompu — rapport précédent potentiellement incomplet')
+    missed=next((e for e in events if e.get('test')=='worker_dispatch_missed'),None)
+    if missed:incidents.append({'account_busy':'Compte occupé','worker_capacity':'Tous les travailleurs occupés','internal_conflict':'Conflit local de places'}.get(missed.get('reason'),'Cause de non-lancement inconnue'))
     for event in events:
         if event.get('test') not in ('preparation_incident','grid_retry'):continue
         code=event.get('code') or event.get('reason')
@@ -113,7 +139,7 @@ def summarize(report):
     manual=next((e for e in events if e.get('test')=='manual_test'),None)
     execution=('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
     chosen=next((e for e in reversed(events) if e.get('test')=='selected_slot'),{})
-    return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots,'incidents':incidents,'retries':sum(1 for e in events if e.get('test') in ('preparation_retry','grid_retry'))}
+    return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots,'incidents':incidents,'retries':sum(1 for e in events if e.get('test') in ('preparation_retry','grid_retry'))+max(0,run.get('cycle',1)-1)}
 
 def record_incident(root,name,report):
     """Small derived summary for Accueil; written after the actual operation."""

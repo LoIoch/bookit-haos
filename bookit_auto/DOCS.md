@@ -1,3 +1,14 @@
 # Configuration
 
 Les options HAOS historiques ont été retirées. Migrer une version 0.x via beta.1–beta.3 avant d’installer beta.4. Utiliser ensuite l’interface Ingress pour tous les réglages métier. Vérifier la configuration et activer explicitement le planning après migration. Les autres comptes sont ajoutés en pause. Les données restent dans `/data/bookit` ; protéger ce volume et les sauvegardes. Le check-in automatique propose le GPS récent ou les coordonnées de la bibliothèque réservée, configurées une fois par lid en mode explicite. Une position fixe ne prouve pas la présence effective. Pas de check-out HTTP ou de modification de réservation dans cette bêta. Voir le README et MIGRATION du dépôt.
+
+### Alertes et historique
+
+L'accueil et Diagnostics montrent les incidents non effacés des sept derniers jours,
+tous comptes confondus. Effacer une alerte (ou toutes les alertes) mémorise cet
+acquittement sur le volume persistant : les nouveaux incidents restent signalés.
+Les rapports JSON originaux restent consultables et exportables suivant la rétention
+habituelle, ainsi que les réservations, codes et protections anti-double soumission.
+Un créneau incompatible lors d'une demande manuelle sans incident technique ne
+déclenche pas d'alerte rouge. Les reprises en cours restent visibles jusqu'à leur
+résultat ; le calendrier conserve le dernier résultat du jour.

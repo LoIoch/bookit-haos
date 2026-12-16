@@ -33,7 +33,7 @@ FAILURES.update({
 })
 CYCLE_LABELS={
     'confirmed':'Réservation confirmée','submission_unknown':'Confirmation incertaine — vérifier Bookit',
-    'occupied':'Toutes les places demandées vérifiées sont occupées','hold_unverified':'Blocage temporaire possible de notre propre panier — origine non vérifiée','pending':'Créneau temporairement en attente',
+    'occupied':'Créneau demandé indisponible sur les places vérifiées','hold_unverified':'Blocage temporaire possible de notre propre panier — origine non vérifiée','pending':'Créneau temporairement en attente',
     'availability_unverified':'Disponibilités non vérifiables ou créneau incomplet',
     'temporary_error':'Incident temporaire','worker_interrupted':'Processus interrompu avant résultat',
     'opening_window_missed':'Fenêtre initiale dépassée','retry_exhausted':'Reprises épuisées — réservation non confirmée',
@@ -122,7 +122,7 @@ def summarize(report):
         elif cycle.get('state')=='finished':label,kind=cause,'bad'
         if cycle.get('last_reason'):label+=' · '+CYCLE_LABELS.get(cycle['last_reason'],'Incident')
     incidents=[]
-    if run.get('cycle',1)>1:incidents.append('Reprise complète n°'+str(run['cycle'])+' · '+CYCLE_LABELS.get(run.get('previous_reason'),'Incident précédent'))
+    if run.get('cycle',1)>1:incidents.append('Reprise n°'+str(run['cycle']-1)+' (tentative '+str(run['cycle'])+')'+' · '+CYCLE_LABELS.get(run.get('previous_reason'),'Incident précédent'))
     if any(e.get('test')=='worker_interrupted' for e in events):incidents.append('Processus interrompu — rapport précédent potentiellement incomplet')
     missed=next((e for e in events if e.get('test')=='worker_dispatch_missed'),None)
     if missed:incidents.append({'account_busy':'Compte occupé','worker_capacity':'Tous les travailleurs occupés','internal_conflict':'Conflit local de places','duplicate_primary':'Place principale déjà affectée à un autre compte'}.get(missed.get('reason'),'Cause de non-lancement inconnue'))
@@ -135,7 +135,14 @@ def summarize(report):
         if stage in ('grid','add','update','duration','cart'):details+=' · '+{'grid':'grille','add':'ajout au panier','update':'mise à jour du panier','duration':'durée','cart':'panier'}[stage]
         incidents.append(details)
     # Earlier betas have no preparation_incident but may explicitly log a terminal error.
-    if kind!='ok' and not incidents:incidents.append(label)
+    # A normal negative answer to an on-demand availability request is not a
+    # technical incident. Keep the report, including the actual outcome.
+    manual_now=any(e.get('test')=='immediate_booking' and e.get('source') in (None,'manual') for e in events)
+    if cycle.get('state')=='finished' and not incidents and not submitted and (
+        cycle.get('reason') in ('cancelled','configuration_changed') or
+        (manual_now and cycle.get('reason')=='occupied')):
+        kind='neutral'
+    if kind not in ('ok','neutral') and not incidents:incidents.append(label)
     if kind=='ok' and incidents:label+=' · avec incident'
     http=[e for e in events if e.get('test')=='http_step']
     phases=[(PHASES.get(e.get('name'),'Étape'),e.get('duration_ms')) for e in events if e.get('test')=='phase' and e.get('state') in ('finished','stopped')]
@@ -152,21 +159,64 @@ def summarize(report):
     chosen=next((e for e in reversed(events) if e.get('test')=='selected_slot'),{})
     return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots,'incidents':incidents,'retries':sum(1 for e in events if e.get('test') in ('preparation_retry','grid_retry'))+max(0,run.get('cycle',1)-1)}
 
+def _incident_directory(root):
+    directory=root/'incidents'
+    if directory.is_symlink() or (root/'reports').is_symlink():raise ValueError('incident_directory')
+    return directory
+
+def dismissed(root,name):
+    if not valid_report_name(name):return False
+    directory=_incident_directory(root)/'dismissed'
+    if directory.is_symlink():return False
+    path=directory/name
+    return not path.is_symlink() and path.is_file()
+
+def dismiss_incident(root,name):
+    from persistence import atomic
+    if not valid_report_name(name):raise ValueError('report')
+    directory=_incident_directory(root)
+    if (directory/'dismissed').is_symlink():raise ValueError('incident_directory')
+    if dismissed(root,name):return
+    if not (directory/name).is_file() or (directory/name).is_symlink():raise ValueError('incident_missing')
+    if not (root/'reports'/name).is_file():raise ValueError('incident_missing')
+    atomic(directory/'dismissed'/name,b'1')
+
+def dismiss_all_incidents(root):
+    directory=_incident_directory(root)
+    for p in directory.glob('*.json'):
+        if not valid_report_name(p.name) or p.is_symlink() or not (root/'reports'/p.name).is_file():continue
+        try:dismiss_incident(root,p.name)
+        except ValueError as exc:
+            if str(exc)!='incident_missing':raise
+
+def prune_incident(root,name):
+    if not valid_report_name(name):return
+    directory=_incident_directory(root)
+    (directory/name).unlink(missing_ok=True)
+    if not (directory/'dismissed').is_symlink():
+        (directory/'dismissed'/name).unlink(missing_ok=True)
+
 def record_incident(root,name,report):
     """Small derived summary for Accueil; written after the actual operation."""
-    if not valid_report_name(name) or report.get('mode')!='schedule':return
+    if not valid_report_name(name):return
+    directory=_incident_directory(root)
     s=summarize(report)
-    if not s['incidents']:return
+    if report.get('mode')!='schedule' or not s['incidents']:
+        (directory/name).unlink(missing_ok=True)
+        return
     from persistence import atomic
     compact={k:s[k] for k in ('label','kind','target','time','incidents','retries')}
-    atomic(root/'incidents'/name,json.dumps(compact,ensure_ascii=False).encode())
+    atomic(directory/name,json.dumps(compact,ensure_ascii=False).encode())
 
 def initialize_incidents(root):
-    """Backfill historical incident summaries before starting booking workers."""
+    """Reclassify old derived alerts; preserve original reports and dismissals."""
     from persistence import atomic
-    marker=root/'incidents'/'.indexed-v1'
+    directory=_incident_directory(root)
+    marker=directory/'.indexed-v2'
     if marker.exists():return
-    for p in sorted((root/'reports').glob('*.json'),reverse=True)[:12]:
+    paths=set(sorted((root/'reports').glob('*.json'),reverse=True)[:12])
+    paths.update(root/'reports'/p.name for p in directory.glob('*.json') if valid_report_name(p.name))
+    for p in paths:
         if not valid_report_name(p.name):continue
         report=read_report(p)
         if report is None:continue
@@ -176,9 +226,9 @@ def initialize_incidents(root):
 
 def read_incidents(root,cutoff):
     """Never parse large API payloads while opening the dashboard."""
-    if (root/'incidents').is_symlink():return
-    for p in sorted((root/'incidents').glob('*.json'),reverse=True)[:12]:
-        if not valid_report_name(p.name) or p.name[:8]<cutoff:continue
+    if (root/'incidents').is_symlink() or (root/'reports').is_symlink():return
+    for p in sorted((root/'incidents').glob('*.json'),reverse=True):
+        if not valid_report_name(p.name) or p.name[:8]<cutoff or dismissed(root,p.name):continue
         if not (root/'reports'/p.name).is_file():continue
         try:
             if p.is_symlink() or p.stat().st_size>32768:continue

@@ -1,3 +1,12 @@
+# 1.0.0-beta.17
+
+- Alertes individuelles ou globales effaçables durablement, sans supprimer les rapports, réservations, codes ni protections.
+
+- Les créneaux indisponibles lors des réservations manuelles ne sont plus classés comme incidents techniques ; ancien index recalculé.
+
+- Tentatives en cours uniquement dans le panneau de reprise ; historique des rapports repliable dans Diagnostics.
+
+
 # 1.0.0-beta.16
 
 - Place principale unique entre comptes : contrôle atomique lors de l’enregistrement, champ requis lors de l’ajout d’un compte et message d’erreur explicite. Les anciens doublons sont signalés en rouge ; le planning récurrent des comptes moins prioritaires est bloqué jusqu’à correction.

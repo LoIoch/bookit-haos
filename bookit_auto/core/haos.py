@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.16'
+VERSION = '1.0.0-beta.17'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -307,7 +307,9 @@ class PersistentEvents(list):
         except (OSError,ValueError,TypeError,KeyError,AttributeError):print('Résumé des incidents indisponible',flush=True)
         valid=(p for p in self.path.parent.glob('*.json') if report_web.valid_report_name(p.name))
         for p in sorted(valid,reverse=True)[self.retention:]:
-            p.unlink(missing_ok=True);(self.root/'incidents'/p.name).unlink(missing_ok=True)
+            p.unlink(missing_ok=True)
+            try:report_web.prune_incident(self.root,p.name)
+            except (OSError,ValueError):pass
         # Keep the add-on log compact; detailed reports live in the exported archive.
         print(json.dumps({k:v for k,v in self.document(True).items() if k!='events'},ensure_ascii=False),flush=True)
 

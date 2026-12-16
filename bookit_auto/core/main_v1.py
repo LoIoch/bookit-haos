@@ -15,7 +15,7 @@ def main():
         store=accounts.Store(root,legacy)
         for account in store.list():
             try:report_web.initialize_incidents(store.root_for(account['id']))
-            except OSError:print('Index des incidents indisponible',flush=True)
+            except (OSError,ValueError):print('Index des incidents indisponible',flush=True)
         coord=coordinator.Coordinator(store)
         coord.mail_listener=mail_v1.Listener(store)
         coord.mail_listener.start()

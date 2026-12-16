@@ -37,7 +37,7 @@ def imap_panel(store,coord,ident):
     last=status.get('mail_last_at') or '—';reason=reasons.get(status.get('mail_reason'),'—')
     return '<article><h2>Import automatique IMAP</h2><p><strong>'+e(connection)+'</strong> · '+e('filtre par identifiant' if entry else 'sans identifiant · rapprochement par réservation')+'</p><div class="fields"><p>Dernier événement : '+e(last)+'</p><p>Dernier résultat : '+e(result)+'</p><p>Motif : '+e(reason)+'</p><p>Événements depuis le démarrage : '+e(status.get('mail_received',0))+'</p><p>Ajoutés depuis le démarrage : '+e(status.get('mail_count',0))+'</p><p>Messages traités (compte) : '+e(counts.get('applied',0))+'</p><p>En attente : '+e(counts.get('pending',0))+'</p><p>À vérifier : '+e(counts.get('review',0))+'</p><p>Non attribués (tous comptes) : '+e(common.get('pending',0))+'</p><p>Ambigus / à vérifier (tous comptes) : '+e(common.get('review',0))+'</p></div><p class="muted">Compteurs de réception globaux ; file persistante du compte sélectionné. Les événements manqués pendant un arrêt ne sont pas rejoués.</p></article>'
 
-def incidents_panel(store,items,ident,now,compact=False):
+def incidents_panel(store,items,ident,now,compact=False,csrf=None):
     rows=[]
     cutoff=(now.date()-timedelta(days=7)).strftime('%Y%m%d')
     for account in items:
@@ -45,28 +45,33 @@ def incidents_panel(store,items,ident,now,compact=False):
         for name,summary in report_web.read_incidents(root,cutoff):rows.append((name,account,summary))
     if not rows:return ''
     rows.sort(key=lambda r:r[0],reverse=True)
+    tab='home' if compact else 'diagnostics'
+    bulk=form(csrf,'incidents_dismiss_all',ident)+hidden('return_tab',tab)+'<button class="secondary">Effacer toutes les alertes</button></form>' if csrf else ''
+    def details(s):
+        return '; '.join(x for x in dict.fromkeys(s['incidents']) if x!=s['label'])
     if compact:
         name,account,s=rows[0]
-        return '<article class="incident-card" role="alert"><div class="line"><div><strong>'+e(len(rows))+' incident(s) récent(s) · '+e(account['label'])+' · '+e(s['label'])+'</strong><p>'+e('; '.join(dict.fromkeys(s['incidents'])))+'</p></div><a href="'+e(url(ident,'diagnostics'))+'">Diagnostics</a></div></article>'
-    parts=['<article class="incident-card" role="alert"><h2>Incidents récents · tous les comptes</h2>']
-    for name,account,s in rows[:8]:
-        parts.append('<div class="line"><div><strong>'+e(account['label'])+' · '+e(s['label'])+'</strong><p>'+e(short_day(s['target']))+' — '+e('; '.join(dict.fromkeys(s['incidents'])))+'</p><small>'+e(report_web.date_label(s['time']))+' · '+e(s['retries'])+' reprise(s)</small></div><a href="./?'+e(urlencode({'account':account['id'],'report':name}))+'">JSON</a></div>')
-    return ''.join(parts)+'</article>'
+        return '<article class="incident-card" role="alert"><div class="line"><div><strong>'+e(len(rows))+' incident(s) récent(s) · '+e(account['label'])+' · '+e(s['label'])+'</strong>'+('<p>'+e(details(s))+'</p>' if details(s) else '')+'</div><a href="'+e(url(ident,'diagnostics'))+'">Diagnostics</a></div>'+bulk+'<small>Les rapports JSON sont conservés.</small></article>'
+    parts=['<article class="incident-card" role="alert"><div class="line"><h2>Incidents récents · tous les comptes ('+e(len(rows))+')</h2>'+bulk+'</div>']
+    for name,account,s in rows:
+        dismiss=form(csrf,'incident_dismiss',ident)+hidden('return_tab',tab)+hidden('incident_account',account['id'])+hidden('report',name)+'<button class="secondary">Effacer</button></form>' if csrf else ''
+        parts.append('<div class="line"><div><strong>'+e(account['label'])+' · '+e(s['label'])+'</strong><p>'+e(short_day(s['target']))+(' — '+e(details(s)) if details(s) else '')+'</p><small>'+e(report_web.date_label(s['time']))+(' · '+e(s['retries'])+' reprise(s)' if s['retries'] else '')+'</small></div><div class="watch-actions"><a href="./?'+e(urlencode({'account':account['id'],'report':name}))+'">JSON</a>'+dismiss+'</div></div>')
+    return ''.join(parts)+'<p class="muted"><small>Effacer une alerte ne supprime ni son rapport JSON, ni une réservation.</small></p></article>'
 
 def recovery_label(row):
     return {'queued':'En attente de lancement','running':'En cours','waiting':'Nouvelle tentative prévue','finished':report_web.CYCLE_LABELS.get(row.get('reason'),'Terminée')}[row['state']]
 
 def recovery_panel(root,now,compact=False):
-    rows=recovery.recent(root,now,limit=1 if compact else 8)
+    rows=[row for row in recovery.recent(root,now,limit=30) if row["state"]!="finished"][:1 if compact else 8]
     if not rows:return ''
-    parts=['<article><h2>'+('Dernière tentative' if compact else 'Reprises complètes')+'</h2>']
+    parts=['<article><h2>'+('Tentative en cours' if compact else 'Tentatives en cours')+'</h2>']
     for row in rows:
         wanted=row['intent'];status=row['state'];reason=row.get('reason') or row.get('previous_reason')
         label=recovery_label(row)
         details=report_web.CYCLE_LABELS.get(reason,'')
         if row.get('last_reason'):details=report_web.CYCLE_LABELS.get(row['last_reason'],details)
-        style='incident-card' if status=='waiting' or status=='finished' and reason not in ('confirmed','cancelled') or row['cycle']>1 else ''
-        parts.append('<div class="line '+style+'"><div><strong>'+e(short_day(wanted['date']))+' · '+e(label)+'</strong><p>'+e(wanted['start']+' – '+wanted['end'])+' · cycle '+e(row['cycle'])+'/'+e(recovery.MAX_CYCLES)+'</p>')
+        style='incident-card' if status=='waiting' else ''
+        parts.append('<div class="line '+style+'"><div><strong>'+e(short_day(wanted['date']))+' · '+e(label)+'</strong><p>'+e(wanted['start']+' – '+wanted['end'])+(' · Reprise n°'+e(row['cycle']-1) if row['cycle']>1 else '')+'</p>')
         if details and details!=label:parts.append('<small>'+e(details)+'</small>')
         if status=='waiting':parts.append('<p><strong>Reprise à '+e(report_web.date_label(row['due_at']))+'</strong></p>')
         parts.append('</div></div>')
@@ -173,7 +178,7 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
             elif watch and watch['date']==ds:
                 label=watch_v1.state_label(watch,now);time_label=watch['earliest']+' – '+watch['end'];styles.append('skipped' if watch['state']=='finished' else 'custom-day')
             elif ds in attempts:
-                attempt=attempts[ds];label=recovery_label(attempt);time_label=attempt['intent']['start']+' – '+attempt['intent']['end'];styles.append('custom-day' if attempt['state'] in ('queued','running') else 'attention')
+                attempt=attempts[ds];label=recovery_label(attempt);time_label=attempt['intent']['start']+' – '+attempt['intent']['end'];styles.append('custom-day' if attempt['state'] in ('queued','running') else 'attention' if attempt['state']=='waiting' or attempt.get('reason')=='submission_unknown' else 'skipped')
             elif skip:label='Ignoré';time_label='';styles.append('skipped')
             elif js:
                 label='Ponctuel'+(' + habituel' if pair else '');time_label=interval_label((js[0]['start'],js[0]['end']));styles.append('custom-day')
@@ -209,7 +214,7 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
             parts.append(form(csrf,'cancel_now',ident)+hidden('date',ds)+'<button class="secondary">Arrêter cette demande</button></form>')
     elif busy:parts.append('<p class="muted">Compte occupé : attendez la fin de l’opération.</p>')
     elif cfg:
-        if attempt:parts.append('<p class="notice">'+e(recovery_label(attempt))+' · '+e(report_web.CYCLE_LABELS.get(attempt.get('last_reason'),''))+'</p>')
+        if attempt:parts.append('<p class="muted">Dernier résultat : '+e(recovery_label(attempt))+(' · '+e(report_web.CYCLE_LABELS.get(attempt['last_reason'],'')) if attempt.get('last_reason') else '')+'</p>')
         for i,j in selected_jobs:
             parsed=job_plan.parse([j],configuration.TZ)[0]
             parts.append('<p>Ancienne demande programmée · '+e(j['at'].replace('T',' '))+'</p>')
@@ -260,7 +265,7 @@ def next_days_panel(ident,root,history,status,now):
         elif watch and watch['date']==ds:
             label=watch_v1.state_label(watch,now);hours=watch['earliest']+' – '+watch['end'];style='skipped' if watch['state']=='finished' else 'custom-day';place=watch_label(watch)
         elif ds in attempts:
-            attempt=attempts[ds];label=recovery_label(attempt);hours=attempt['intent']['start']+' – '+attempt['intent']['end'];style='custom-day' if attempt['state'] in ('queued','running') else 'attention';place='Reprise prévue' if attempt['state']=='waiting' else ''
+            attempt=attempts[ds];label=recovery_label(attempt);hours=attempt['intent']['start']+' – '+attempt['intent']['end'];style='custom-day' if attempt['state'] in ('queued','running') else 'attention' if attempt['state']=='waiting' or attempt.get('reason')=='submission_unknown' else 'skipped';place='Reprise prévue' if attempt['state']=='waiting' else ''
         elif plan:
             label='À réserver';hours=plan['start']+' – '+plan['end'];style='habitual'
             place='Lancement '+short_day(plan['opening'][:10])+' · '+plan['opening'][11:19]
@@ -288,7 +293,7 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
     if busy:parts.append('<p class="notice">Opération en cours — configuration verrouillée pour ce compte.</p>')
     if tab=='home':
         parts.append(header('Bonjour, '+a['label'],'État local des réservations et prochaines actions.'))
-        parts.append(incidents_panel(store,items,ident,now,compact=True))
+        parts.append(incidents_panel(store,items,ident,now,compact=True,csrf=csrf))
         parts.append(next_days_panel(ident,root,history,status,now))
         parts.append('<div class="summary"><article><h2>Présence aujourd’hui</h2>')
         if current:
@@ -346,20 +351,23 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
         parts.append(header('Diagnostics','Rapports et temps de réponse — aucune donnée de session.'))
         parts.append(watch_diagnostics(ident,root,now))
         parts.append(recovery_panel(root,now))
-        parts.append(incidents_panel(store,items,ident,now))
+        parts.append(incidents_panel(store,items,ident,now,csrf=csrf))
         parts.append('<article><h2>Exporter les diagnostics</h2><p>Tous les rapports conservés de tous les comptes, séparés par compte dans une seule archive. Ni identifiants de connexion, ni fichiers de codes, ni sessions.</p><a class="button secondary" href="./?export=reports">Télécharger tous les diagnostics (ZIP)</a></article>')
         parts.append(imap_panel(store,coord,ident))
+        parts.append('<article><details><summary><strong>Historique des rapports · compte sélectionné</strong></summary>')
         for p in sorted((root/'reports').glob('*.json'),reverse=True)[:30]:
             if not report_web.valid_report_name(p.name):continue
             r=report_web.read_report(p)
             if r:
                 try:s=report_web.summarize(r)
                 except (ValueError,TypeError,KeyError):continue
-                parts.append(f'<article class="{"incident-card" if s["incidents"] and r.get("mode")=="schedule" else ""}"><div class="line"><strong>{e(s["label"])}</strong><span>{e(s["time"])}</span><a href="./?{e(urlencode({"account":ident,"report":p.name}))}">JSON</a></div><div class="fields"><p>Total : {e(report_web.duration(s["duration"]))}</p><p>HTTP : {e(report_web.duration(s["http_ms"]))}</p><p>Écritures : {e(report_web.duration(s["checkpoint_ms"]))}</p></div></article>')
+                parts.append(f'<div class="day-action"><div class="line"><strong>{e(s["label"])}</strong><span>{e(s["time"])}</span><a href="./?{e(urlencode({"account":ident,"report":p.name}))}">JSON</a></div><div class="fields"><p>Total : {e(report_web.duration(s["duration"]))}</p><p>HTTP : {e(report_web.duration(s["http_ms"]))}</p><p>Écritures : {e(report_web.duration(s["checkpoint_ms"]))}</p></div></div>')
                 if r.get('mode')=='watch':
                     scan=next((x for x in r['events'] if x.get('test')=='watch_scan'),None)
                     if scan and scan.get('observations'):
                         parts.append('<details class="day-action"><summary>Détail des passages</summary>'+''.join('<p>'+e(str(x['pass'])+' · '+report_web.date_label(x['started_at'])+' · '+watch_v1.LABELS.get(x['reason'],x['reason'])+' · '+str(len(x['states']))+' place(s) consultée(s)')+'</p>' for x in scan['observations'])+'</details>')
+
+        parts.append('</details></article>')
 
     parts.append('<footer>Bookit Auto · Bêta locale · Vérifier les résultats incertains sur le site officiel.</footer></main></body></html>');return ''.join(parts).encode()
 
@@ -374,6 +382,17 @@ def mutate(store,coord,f):
         if not raw.get('password'):raise ValueError('password')
         return coord.save(ident,f['label'],f.get('email',''),raw),'accounts'
     if a is None:raise ValueError('account')
+    if action in ('incident_dismiss','incidents_dismiss_all'):
+        tab=f.get('return_tab','diagnostics')
+        if tab not in ('home','diagnostics'):raise ValueError('tab')
+        if action=='incident_dismiss':
+            target=f['incident_account']
+            if not any(x['id']==target for x in store.list()):raise ValueError('account')
+            report_web.dismiss_incident(store.root_for(target),f['report'])
+        else:
+            for account in store.list():report_web.dismiss_all_incidents(store.root_for(account['id']))
+        return ident,tab
+
     if action=='watch_start':
         coord.start_watch(ident,f['date'],f['earliest'],f['latest'],f['end'],f.get('seats',''),opening=f.get('opening',watch_v1.DEFAULT_OPENING));return ident,'planning'
     if action=='watch_update':
@@ -509,7 +528,7 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 path=store.root_for(ident)/'reports'/name
                 if not report_web.read_report(path):return self.reply(404,b'Not found')
                 return self.reply(200,path.read_bytes(),'application/json')
-            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'instant_guard':'Une soumission existe déjà pour ce jour. Vérifiez Bookit.', 'instant_cooldown':'Attendez une minute après la précédente demande.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage non expirée : fin au moins 30 minutes après le dernier début et première vérification avant l’échéance.', 'watch_saved':'Surveillance enregistrée. Consultez la prochaine vérification dans le calendrier.', 'watch_updated':'Surveillance modifiée et enregistrée.', 'watch_stopped':'Surveillance arrêtée.', 'watch_restarted':'Surveillance réactivée. Les nouveaux paramètres sont enregistrés.', 'watch_deleted':'Surveillance supprimée du calendrier. Les journaux sont conservés.', 'watch_stale':'La surveillance a changé depuis l’affichage. Actualisez le calendrier.', 'invalid_favorites':'Indiquez entre 1 et 100 places au total.', 'duplicate_seats':'La liste contient des IDs en double.', 'duplicate_primary':'Cette place principale est déjà affectée à un autre compte. Choisissez une place principale différente.', 'primary_required':'Renseignez une place principale unique pour le nouveau compte.', 'invalid_seat_url':'ID ou lien de place invalide.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
+            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'instant_guard':'Une soumission existe déjà pour ce jour. Vérifiez Bookit.', 'instant_cooldown':'Attendez une minute après la précédente demande.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage non expirée : fin au moins 30 minutes après le dernier début et première vérification avant l’échéance.', 'watch_saved':'Surveillance enregistrée. Consultez la prochaine vérification dans le calendrier.', 'watch_updated':'Surveillance modifiée et enregistrée.', 'watch_stopped':'Surveillance arrêtée.', 'watch_restarted':'Surveillance réactivée. Les nouveaux paramètres sont enregistrés.', 'watch_deleted':'Surveillance supprimée du calendrier. Les journaux sont conservés.', 'incident_cleared':'Alerte effacée. Rapport conservé.', 'incidents_cleared':'Alertes effacées pour tous les comptes. Rapports conservés.', 'watch_stale':'La surveillance a changé depuis l’affichage. Actualisez le calendrier.', 'invalid_favorites':'Indiquez entre 1 et 100 places au total.', 'duplicate_seats':'La liste contient des IDs en double.', 'duplicate_primary':'Cette place principale est déjà affectée à un autre compte. Choisissez une place principale différente.', 'primary_required':'Renseignez une place principale unique pour le nouveau compte.', 'invalid_seat_url':'ID ou lien de place invalide.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
             except (ValueError,OSError,sqlite3.Error):return self.reply(503,b'Local state unavailable')
         def do_POST(self):
             if self.client_address[0]!=trusted_ip:return self.reply(403,b'Forbidden')
@@ -523,11 +542,13 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 if not hmac.compare_digest(f.get('csrf',''),csrf):return self.reply(403,b'Forbidden')
                 with coord.lock:ident,tab=mutate(store,coord,f)
                 extra={'day':f['date']} if tab=='planning' and (f['action'] in ('calendar_save','calendar_reset','edit_job_hours','book_now','cancel_now','watch_start','watch_update','watch_stop','watch_restart','watch_delete') or f.get('calendar')=='1') else {}
-                return self.reply(303,location=url(ident,tab,notice={'book_now':'queued','watch_start':'watch_saved','watch_update':'watch_updated','watch_stop':'watch_stopped','watch_restart':'watch_restarted','watch_delete':'watch_deleted'}.get(f['action'],'ok'),**extra)+('#calendar' if extra else ''))
+                return self.reply(303,location=url(ident,tab,notice={'book_now':'queued','watch_start':'watch_saved','watch_update':'watch_updated','watch_stop':'watch_stopped','watch_restart':'watch_restarted','watch_delete':'watch_deleted','incident_dismiss':'incident_cleared','incidents_dismiss_all':'incidents_cleared'}.get(f['action'],'ok'),**extra)+('#calendar' if extra else ''))
             except (ValueError,KeyError,TypeError,OSError,sqlite3.Error) as exc:
                 if 'f' in locals() and f.get('action') in ('book_now','cancel_now','calendar_save','calendar_reset','edit_job_hours','watch_start','watch_update','watch_stop','watch_restart','watch_delete') and f.get('date'):
                     code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('instant_closed','instant_interval','instant_guard','instant_cooldown','recovery_near','schedule_near','account_busy','consent_required','watch_exists','watch_stale','watch_interval','invalid_favorites','duplicate_seats','invalid_seat_url') else 'error'
                     return self.reply(303,location=url(f.get('account','owner'),'planning',day=f['date'],notice=code)+'#calendar')
+                if 'f' in locals() and f.get('action') in ('incident_dismiss','incidents_dismiss_all'):
+                    return self.reply(303,location=url(f.get('account','owner'),'home' if f.get('return_tab')=='home' else 'diagnostics',notice='error'))
                 if 'f' in locals() and f.get('action')=='seats':
                     code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('invalid_favorites','duplicate_seats','invalid_seat_url','duplicate_primary') else 'error'
                     return self.reply(303,location=url(f.get('account','owner'),'places',notice=code))

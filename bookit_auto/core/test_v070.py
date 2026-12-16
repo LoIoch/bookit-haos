@@ -16,8 +16,11 @@ class V070(unittest.TestCase):
         cfg=self.cfg();self.assertEqual(cfg['days'],set());j=cfg['jobs'][0]
         self.assertEqual(j['seats'],(159820,171974));self.assertEqual(j['day'],date(2026,12,10));self.assertEqual(j['at'],self.now)
     def test_invalid_schedule(self):
-        for row in [self.job(at='2026-12-09 25:00'),self.job(date='2026-12-14'),self.job(date='2026-12-13'),self.job(date='2026-12-09',start='09:00'),self.job(seats='159820,159820'),self.job(seats='https://evil.invalid/seat/1'),self.job(at='2026-03-29 02:30',date='2026-03-30'),self.job(seats=','.join(str(i) for i in range(1,10)))]:
+        for row in [self.job(at='2026-12-09 25:00'),self.job(date='2026-12-14'),self.job(date='2026-12-13'),self.job(date='2026-12-09',start='09:00'),self.job(seats='159820,159820'),self.job(seats='https://evil.invalid/seat/1'),self.job(at='2026-03-29 02:30',date='2026-03-30'),self.job(seats=','.join(str(i) for i in range(1,102)))]:
             with self.subTest(row=row),self.assertRaises(ValueError):job_plan.parse([row],haos.TZ)
+    def test_long_legacy_job_list(self):
+        seats=tuple(range(1,101));row=self.job(seats=" , ".join(map(str,seats[:50]))+" "+" ".join(map(str,seats[50:])))
+        self.assertEqual(job_plan.parse([row],haos.TZ)[0]["seats"],seats)
     def test_job_at_21_j4(self):
         self.assertEqual(job_plan.parse([self.job(at='2026-12-09 21:00',date='2026-12-13')],haos.TZ)[0]['at'].hour,21)
     def test_job_seconds_preserve_legacy_guard_and_opening(self):

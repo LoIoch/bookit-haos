@@ -1,3 +1,10 @@
+# 1.0.0-beta.12
+
+- Surveillance ponctuelle depuis le calendrier : début au plus tôt et au plus tard, fin fixe, favoris ordonnés. Une consultation initiale puis vérifications limitées le jour choisi vers :01 et :31.
+- Vérification en lecture seule puis réservation réelle explicite via le même moteur et les gardes existants. Un seul créneau complet, pas de panier spéculatif. Arrêt sur confirmation, résultat incertain, refus/limite, échéance ou demande utilisateur.
+- Journal persistant, reprise après redémarrage, limites par compte et installation, priorité aux réservations prévues ; affichage compact sur le calendrier et l’accueil. Les observations sont exportables dans Diagnostics après les opérations critiques.
+- Tests ciblés hors ligne ; validation HAOS et comportement réel des libérations restent à vérifier.
+
 # 1.0.0-beta.11
 
 - Calendrier central : ajustements par date, anciennes demandes programmées, états des reprises, codes et liens officiels ; semaine habituelle repliable, favoris séparés. Pas de nouvelle programmation ponctuelle à une heure de lancement dans l’interface.

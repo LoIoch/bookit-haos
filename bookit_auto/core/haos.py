@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.11'
+VERSION = '1.0.0-beta.12'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -348,7 +348,7 @@ def run_once(cfg,root,now,live=False,opening=None):
         events.append({'test':'worker_dispatch',**cfg['dispatch_diagnostic'],'worker_started_at':worker_started})
     if 'recovery_cycle' in cfg:events.append({'test':'recovery_cycle','cycle':cfg['recovery_cycle'],'previous_reason':cfg.get('recovery_previous_reason')})
     if 'job_id' in cfg:events.append({'test':'scheduled_job','id':cfg['job_id']})
-    elif cfg.get('immediate'):events.append({'test':'immediate_booking','real':live})
+    elif cfg.get('immediate'):events.append({'test':'immediate_booking','real':live,'source':'availability_watch' if cfg.get('watch_booking') else 'manual'})
     elif 'manual_day' in cfg:events.append({'test':'manual_test','real':live})
     day=target_for(opening or now,cfg);start,end=interval_for(day,cfg)
     events.append({'test':'run_started','target_date':day.isoformat(),'opening':opening.isoformat() if opening else None,'seat_id':cfg['ids']['seat_id'],'start':start.strftime('%H:%M') if start else None,'end':end.strftime('%H:%M') if end else None})

@@ -101,6 +101,10 @@ def summarize(report):
     elif not report.get('complete'):label,kind='En cours ou interrompu','warn'
     elif ready and report.get('mode')=='diagnostic':label,kind='Diagnostic réussi','ok'
     else:label,kind=FAILURES.get(terminal.get('code') or terminal.get('result'),'Non confirmé'),'bad'
+    if report.get('mode')=='watch':
+        scan=next((e for e in events if e.get('test')=='watch_scan'),{})
+        label={'found':'Créneau repéré (surveillance)','no_match':'Surveillance : aucun créneau compatible','unknown':'Surveillance : disponibilité non vérifiée','server_refused':'Surveillance : refus / limitation Bookit'}.get(scan.get('result'),'Surveillance')
+        kind='warn' if scan.get('result') in ('unknown','server_refused') else 'ok'
     cycle=next((e for e in reversed(events) if e.get('test')=='cycle_result'),{})
     run=next((e for e in events if e.get('test')=='recovery_cycle'),{})
     if cycle:
@@ -137,7 +141,7 @@ def summarize(report):
         finish=result.get('elapsed_ms') if result.get('result')=='confirmed' else report['duration_ms']
         if type(finish) in (int,float):after_open=max(0,finish-opened['elapsed_ms']+max(0,opened.get('delay_ms',0)))
     manual=next((e for e in events if e.get('test')=='manual_test'),None)
-    execution='Réservation immédiate' if any(e.get('test')=='immediate_booking' for e in events) else ('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
+    execution='Surveillance des disponibilités' if report.get('mode')=='watch' else 'Réservation après surveillance' if any(e.get('test')=='immediate_booking' and e.get('source')=='availability_watch' for e in events) else 'Réservation immédiate' if any(e.get('test')=='immediate_booking' for e in events) else ('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
     chosen=next((e for e in reversed(events) if e.get('test')=='selected_slot'),{})
     return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots,'incidents':incidents,'retries':sum(1 for e in events if e.get('test') in ('preparation_retry','grid_retry'))+max(0,run.get('cycle',1)-1)}
 

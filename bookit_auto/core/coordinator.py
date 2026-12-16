@@ -6,7 +6,7 @@ from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
 from datetime import datetime
 import threading,time
-import accounts,haos,job_plan,scheduling,booking_history,checkin,mail_v1,libraries,availability_v1,recovery
+import accounts,haos,job_plan,scheduling,booking_history,checkin,mail_v1,libraries,availability_v1,recovery,watch_v1
 from persistence import claim,exists
 
 MAX_WORKERS=4
@@ -15,6 +15,7 @@ def execute(kind,cfg,root,now,opening=None,pending=()):
     if kind=='booking':
         return haos.run_once(cfg,root,now,True,opening)
     if kind=='availability':return availability_v1.run(root,pending,now)
+    if kind=='watch':return watch_v1.scan(pending[0],pending[1],now)
     if kind=='diagnostic':
         haos.run_once(cfg,root,now,False);return None
     if kind=='checkin':
@@ -38,6 +39,12 @@ def intent(cfg,root,now):
             return planned,opening,path
     return None
 
+def scheduled_near(cfg,root,now,seconds=recovery.WINDOW):
+    if cfg['mode']!='schedule':return False
+    if intent(cfg,root,now):return True
+    openings=scheduling.upcoming(now,cfg,root,limit=1)+[j['at'] for j in job_plan.upcoming(now,cfg,root)]
+    return bool(openings and min(t.timestamp() for t in openings)-now.timestamp()<seconds)
+
 def conflicts(a,b):
     # Conservative date-level exclusion if a time interval is not known.
     return a[0]==b[0] and (not a[1] or not a[2] or not b[1] or not b[2] or a[1]<b[2] and b[1]<a[2])
@@ -56,14 +63,16 @@ def candidate_filter(cfg,opening,blocked):
 class Coordinator:
     def __init__(self,store,executor=None):
         self.store=store;self.pool=executor or ProcessPoolExecutor(max_workers=MAX_WORKERS,mp_context=get_context('spawn'))
-        self.lock=threading.RLock();self.active={};self.last_check={};self.last_mail={};self.diagnostics=set();self.results={};self.stop=threading.Event();self.last_availability=-1000;self.booking_waits={};self.previous_tick=None;self.booking_claims={};self.pool_broken=False;self.owns_pool=executor is None
+        self.lock=threading.RLock();self.active={};self.last_check={};self.last_mail={};self.diagnostics=set();self.results={};self.stop=threading.Event();self.last_availability=-1000;self.booking_waits={};self.previous_tick=None;self.booking_claims={};self.pool_broken=False;self.owns_pool=executor is None;self.watch_reports=[]
     def save(self,*args):
         with self.lock:
             if args[0] in self.active:raise ValueError('account_busy')
             ident=self.store.save(*args)
             # Only on explicit configuration writes, not by scanning all claims each tick.
             account=next(a for a in self.store.list() if a['id']==ident)
-            recovery.cancel_changed(self.store.root_for(ident),accounts.validate(account['raw']),datetime.now(accounts.configuration.TZ))
+            cfg=accounts.validate(account['raw']);root=self.store.root_for(ident);now=datetime.now(accounts.configuration.TZ)
+            recovery.cancel_changed(root,cfg,now)
+            watch_v1.sync(root,cfg,now)
             return ident
     def book_now(self,ident,day,start,end,seats='',now=None):
         now=now or datetime.now(accounts.configuration.TZ)
@@ -72,6 +81,8 @@ class Coordinator:
             if a is None:raise ValueError('account')
             cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
             if ident in self.active:raise ValueError('account_busy')
+            watch=watch_v1.sync(root,cfg,now)
+            if watch and watch['state']!='finished' and watch['date']==day:raise ValueError('watch_exists')
             if recovery.pending(cfg,root,now):raise ValueError('recovery_near')
             if intent(cfg,root,now):raise ValueError('schedule_near')
             if cfg['mode']=='schedule':
@@ -82,12 +93,28 @@ class Coordinator:
         with self.lock:
             if ident in self.active:raise ValueError('account_busy')
             return recovery.cancel_instant(self.store.root_for(ident),datetime.now(accounts.configuration.TZ),day)
+    def start_watch(self,ident,day,earliest,latest,end,seats='',now=None):
+        now=now or datetime.now(accounts.configuration.TZ)
+        with self.lock:
+            a=next((x for x in self.store.list() if x['id']==ident),None)
+            if a is None:raise ValueError('account')
+            cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
+            if ident in self.active:raise ValueError('account_busy')
+            if recovery.pending(cfg,root,now):raise ValueError('recovery_near')
+            watch_v1.sync(root,cfg,now)
+            return watch_v1.create(root,cfg,now,day,earliest,latest,end,seats)
+    def stop_watch(self,ident,day,now=None):
+        with self.lock:
+            if not any(a['id']==ident for a in self.store.list()):raise ValueError('account')
+            root=self.store.root_for(ident);row=watch_v1.read(root)
+            if not row or row['date']!=day:raise ValueError('watch_exists')
+            return watch_v1.stop(root,row,now or datetime.now(accounts.configuration.TZ),ident in self.active and self.active[ident][1]=='booking')
     def availability(self,ident,day,start,end):
         from datetime import date,time as daytime,timedelta
         now=datetime.now(accounts.configuration.TZ);day=date.fromisoformat(day);start=daytime.fromisoformat(start);end=daytime.fromisoformat(end)
         if not now.date()<=day<=now.date()+timedelta(days=4) or not start<end or start.second or end.second or start.microsecond or end.microsecond or start.tzinfo or end.tzinfo:raise ValueError('invalid_interval')
         with self.lock:
-            if ident in self.active or len(self.active)>=MAX_WORKERS or time.monotonic()-self.last_availability<60:raise ValueError('busy_or_rate_limit')
+            if ident in self.active or len(self.active)>=MAX_WORKERS or time.monotonic()-self.last_availability<60 or not watch_v1.global_ready(self.store.root,now) or any(k=='watch' for _,k,_ in self.active.values()):raise ValueError('busy_or_rate_limit')
             a=next((x for x in self.store.list() if x['id']==ident),None)
             if a is None:raise ValueError('account')
             cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
@@ -126,6 +153,16 @@ class Coordinator:
                 path=self.booking_claims.pop(ident,None) if kind=='booking' else None
                 try:
                     result=f.result()
+                    if kind=='watch':
+                        root=self.store.root_for(ident);a=next((a for a in self.store.list() if a['id']==ident),None)
+                        if a is not None:
+                            cfg=accounts.validate(a['raw']);row=watch_v1.read(root)
+                            if row and row['state']=='waiting' and result.get('id')==row['id'] and result.get('scan')==row['scans']:
+                                self.watch_reports.append((root,row,result,now,cfg['retention']))
+                                if len(self.watch_reports)>64:self.watch_reports.pop(0)
+                                if result.get('reason')=='server_refused':watch_v1.record_global(self.store.root,now,watch_v1.aware(result['pause_until']) if result.get('pause_until') else now+watch_v1.INTERVAL)
+                                if result.get('reason')=='found' and scheduled_near(cfg,root,now):watch_v1.defer(root,row,now,'booking_failed')
+                                else:watch_v1.accept(root,cfg,row,result,now)
                     if kind=='mail':
                         for mid,state in result:
                             self.store.finish_mail(mid,state)
@@ -138,6 +175,9 @@ class Coordinator:
                     if isinstance(exc,BrokenProcessPool):self.pool_broken=True
                     if path is not None:
                         recovery.finish(path,self.store.root_for(ident),'worker_interrupted',now)
+                    if kind=='watch':
+                        root=self.store.root_for(ident);row=watch_v1.read(root)
+                        if row and row['state']=='waiting' and row['reason']=='scanning':watch_v1.write(root,{**row,'reason':'unknown'})
                 del self.active[ident]
             if self.pool_broken:
                 if self.active or not self.owns_pool:return
@@ -223,6 +263,36 @@ class Coordinator:
                 # Explicit diagnostic mode runs once per startup, without final confirmation.
                 if cfg['mode']=='diagnostic' and ident not in self.diagnostics:
                     self.diagnostics.add(ident);self.launch(ident,'diagnostic',cfg,now)
+            # Watches are read-only and low priority. No scan during critical booking
+            # windows or while another scan/manual availability operation is active.
+            watches=[]
+            for a,cfg,root in valid:
+                ident=a['id'];row=watch_v1.sync(root,cfg,now,active=ident in self.active)
+                if watch_v1.due(row,now) and ident not in self.active and ident not in waiting_recovery:
+                    watches.append((a,cfg,root,row))
+            if watches and not self.pool_broken and len(self.active)<MAX_WORKERS and mono-self.last_availability>=60 and watch_v1.global_ready(self.store.root,now) and not any(k in ('booking','availability','watch') for _,k,_ in self.active.values()) and not any(scheduled_near(cfg,root,now) for _,cfg,root in valid):
+                for a,cfg,root,row in watches:
+                    ident=a['id'];request=(row['date'],row['earliest'],row['end'],set(row['seats']))
+                    blockers=[x for owner,x in occupied if owner!=ident]
+                    excluded=set()
+                    for other in blockers:
+                        if conflicts(request,other):excluded.update(other[3])
+                    seats=tuple(s for s in row['seats'] if s not in excluded)
+                    if not seats:
+                        watch_v1.defer(root,row,now,'internal_conflict');continue
+                    watch_v1.record_global(self.store.root,now)
+                    row=watch_v1.begin(root,row,now)
+                    self.last_availability=mono
+                    try:self.launch(ident,'watch',{},now,pending=(row,seats))
+                    except Exception:
+                        watch_v1.write(root,{**row,'reason':'unknown'})
+                    break
+            # Keep detailed scan evidence in RAM until no booking is active. The
+            # watch and submission journals are independently durable.
+            if self.watch_reports and not any(k=='booking' for _,k,_ in self.active.values()):
+                args=self.watch_reports.pop(0)
+                try:watch_v1.scan_report(*args)
+                except (OSError,ValueError,TypeError,KeyError):pass
     def run(self):
         while not self.stop.is_set():
             try:self.tick()

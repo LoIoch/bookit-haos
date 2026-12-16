@@ -36,6 +36,7 @@ def read(path):
         if row['state'] in ('running','waiting') and row['cycle']==0:return None
         if row['cycle']==0 and row.get('instant') is not True:return None
         if 'instant' in row and row['instant'] is not True:return None
+        if 'watch_id' in row and (row.get('instant') is not True or not re.fullmatch(r'[a-f0-9]{24}',row['watch_id']) or type(row.get('watch_scan')) is not int or not 1<=row['watch_scan']<=49):return None
         wanted=row.get('intent')
         if not isinstance(wanted,dict) or row.get('reason') not in RESULTS|{None}:return None
         if set(wanted)!={'opening','date','start','end','seats','job_id'}:return None
@@ -120,7 +121,7 @@ def instant_configuration(cfg,wanted):
             'manual_interval':(configuration.hm(wanted['start']),configuration.hm(wanted['end'])),
             'ids':{'seat_id':wanted['seats'][0]},'candidate_seats':tuple(wanted['seats']), 'immediate':True}
 
-def queue_instant(cfg,root,now,day,start,end,seats):
+def queue_instant(cfg,root,now,day,start,end,seats,*,watch_id=None,watch_scan=None):
     if not cfg['consent'] or not cfg['username'] or not cfg['password']:raise ValueError('consent_required')
     day=date.fromisoformat(day);start=configuration.hm(start);end=configuration.hm(end)
     if not instant_open(day,now):raise ValueError('instant_closed')
@@ -143,6 +144,7 @@ def queue_instant(cfg,root,now,day,start,end,seats):
     row={'schema':1,'instant':True,'intent':wanted,'state':'queued','cycle':0,'started_at':now.isoformat(),
          'cart_seats':sorted(cart_seats&set(wanted_seats)),
          'due_at':now.isoformat(),'deadline':deadline.isoformat(),'reason':None}
+    if watch_id is not None:row.update(watch_id=watch_id,watch_scan=watch_scan)
     return write(path,row)
 
 def cancel_instant(root,now,day):
@@ -225,7 +227,7 @@ def cancel_changed(root,cfg,now):
 
 def worker_cfg(cfg,path,row):
     return {**cfg,'recovery_path':str(path),'recovery_cycle':row['cycle'],'recovery_deadline':row['deadline'],
-            'recovery_previous_reason':row.get('previous_reason'),'recovery_cart_seats':tuple(row.get('cart_seats',[]))}
+            'recovery_previous_reason':row.get('previous_reason'),'recovery_cart_seats':tuple(row.get('cart_seats',[])), 'watch_booking':bool(row.get('watch_id'))}
 
 def recent(root,now,limit=8):
     paths=[]

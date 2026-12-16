@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.15'
+VERSION = '1.0.0-beta.16'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -162,7 +162,7 @@ def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
             if found is None:continue
         cfg={**cfg,'ids':found};app.configure_seat(found)
         events.append({'test':'candidate_seat','seat_id':found['seat_id']})
-        retry_opening=opening if live and len(candidates)==1 and ('job_id' not in cfg or (opening is not None and (day-opening.date()).days==4 and time(21)<=opening.time()<time(21,1))) else None
+        retry_opening=opening if live and candidate_index==0 and ('job_id' not in cfg or (opening is not None and (day-opening.date()).days==4 and time(21)<=opening.time()<time(21,1))) else None
         first=True
         while True:
             if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
@@ -233,13 +233,9 @@ def perform(cfg,root,events,now,live=False,opening=None):
                     found=discover_seat(seat,transport,events,live)
                     if found:
                         candidates.append(found)
-                        # Avoid preflighting all alternatives if we are close to opening.
-                        # They are verified just before use, not trusted from a stale cache.
-                        for alternative in seats[i+1:]:
-                            if opening is not None and opening.timestamp()-datetime.now(TZ).timestamp()>18:
-                                item=discover_seat(alternative,transport,events,live)
-                                if item:candidates.append(item)
-                            else:candidates.append({'seat_id':alternative})
+                        # Only the main candidate needs metadata before opening.
+                        # Discover alternatives lazily, after the previous candidate fails.
+                        candidates.extend({'seat_id':alternative} for alternative in seats[i+1:])
                         break
             if not candidates:return
             if opening is not None:

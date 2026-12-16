@@ -125,7 +125,7 @@ def summarize(report):
     if run.get('cycle',1)>1:incidents.append('Reprise complète n°'+str(run['cycle'])+' · '+CYCLE_LABELS.get(run.get('previous_reason'),'Incident précédent'))
     if any(e.get('test')=='worker_interrupted' for e in events):incidents.append('Processus interrompu — rapport précédent potentiellement incomplet')
     missed=next((e for e in events if e.get('test')=='worker_dispatch_missed'),None)
-    if missed:incidents.append({'account_busy':'Compte occupé','worker_capacity':'Tous les travailleurs occupés','internal_conflict':'Conflit local de places'}.get(missed.get('reason'),'Cause de non-lancement inconnue'))
+    if missed:incidents.append({'account_busy':'Compte occupé','worker_capacity':'Tous les travailleurs occupés','internal_conflict':'Conflit local de places','duplicate_primary':'Place principale déjà affectée à un autre compte'}.get(missed.get('reason'),'Cause de non-lancement inconnue'))
     for event in events:
         if event.get('test') not in ('preparation_incident','grid_retry'):continue
         code=event.get('code') or event.get('reason')

@@ -53,7 +53,7 @@ class V1(unittest.TestCase):
         s=self.store();self.owner(s);friend=self.friend(s);self.assertNotEqual(s.root_for(friend),s.root_for('owner'))
         self.assertNotIn(b'dummy-private-password',s.db.read_bytes());self.assertNotIn(b'dummy-private-password',s.encrypt(raw()))
         import sqlite3
-        with self.assertRaises(sqlite3.IntegrityError):s.save('','Duplicate','dup@example.invalid',raw('TEST'))
+        with self.assertRaises(sqlite3.IntegrityError):s.save('','Duplicate','dup@example.invalid',raw('TEST',159822))
         with self.assertRaises(ValueError):s.save('owner','Moi','owner@example.invalid',raw('other'))
     def test_invalid_favorites_and_fixed(self):
         for r in [raw(favorites=['159820']),raw(favorites=['https://example.invalid/seat/1']),raw(trigger='20:00')]:
@@ -62,13 +62,15 @@ class V1(unittest.TestCase):
         s=self.store();self.owner(s);friend=self.friend(s);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
         self.assertEqual(len(pool.calls),2);self.assertEqual(set(c.active),{'owner',friend});self.assertTrue((s.root_for(friend)/'attempts'/'2026-12-10.lock').exists())
         c.tick(NOW);self.assertEqual(len(pool.calls),2)
+    def competing_job(self,s,seats):
+        return self.friend(s,159821,scheduled_jobs=[dict(at='2026-12-10 21:00',date=DAY,start='08:00',end='22:00',seats=seats)])
     def test_owner_priority_and_alternative(self):
-        s=self.store();self.owner(s);friend=self.friend(s,159820,favorites=['159821']);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
+        s=self.store();self.owner(s);friend=self.competing_job(s,'159820,159821');pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
         self.assertEqual(pool.calls[0][0][2]['ids']['seat_id'],159820);self.assertEqual(pool.calls[1][0][2]['ids']['seat_id'],159821)
     def test_same_seat_waits_without_claim(self):
-        s=self.store();self.owner(s);friend=self.friend(s,159820);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
-        self.assertEqual(len(pool.calls),1);self.assertFalse((s.root_for(friend)/'attempts'/'2026-12-10.lock').exists())
-        pool.calls[0][1].set_result(None);c.tick(NOW);self.assertEqual(len(pool.calls),2)
+        s=self.store();self.owner(s);friend=self.competing_job(s,'159820');pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW)
+        self.assertEqual(len(pool.calls),1);self.assertFalse(list((s.root_for(friend)/'attempts').glob('*.lock')))
+        pool.calls[0][1].set_result('occupied');c.tick(NOW);self.assertEqual(len(pool.calls),2)
         dispatch=pool.calls[1][0][2]['dispatch_diagnostic']
         self.assertEqual(dispatch['waits'][0]['reason'],'internal_conflict')
         self.assertEqual(dispatch['waits'][0]['observations'],1)
@@ -89,7 +91,7 @@ class V1(unittest.TestCase):
         self.assertNotIn('password',json.dumps(dispatch))
         self.assertNotIn(friend,json.dumps(dispatch))
     def test_confirmed_seat_stays_blocked_for_friend(self):
-        s=self.store();self.owner(s);friend=self.friend(s,159820);guard(s.root_for('owner'),state='confirmed');pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW);self.assertEqual(len(pool.calls),0)
+        s=self.store();self.owner(s);friend=self.competing_job(s,'159820');guard(s.root_for('owner'),state='confirmed');pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW);self.assertEqual(len(pool.calls),0)
     def test_skip_date_no_claim(self):
         s=self.store();self.owner(s,skip_dates=[DAY]);pool=FakePool();coordinator.Coordinator(s,pool).tick(NOW);self.assertEqual(pool.calls,[])
     def test_worker_failure_keeps_claim(self):
@@ -202,11 +204,11 @@ class V1(unittest.TestCase):
         s=self.store();c=coordinator.Coordinator(s,FakePool());server=ThreadingHTTPServer(('127.0.0.1',0),dashboard_v1.handler(s,c,'127.0.0.1'));threading.Thread(target=server.serve_forever,daemon=True).start();base=f'http://127.0.0.1:{server.server_port}/'
         try:
             r=requests.get(base+'?tab=accounts',timeout=3);self.assertEqual(r.status_code,200);csrf=re.search('name="csrf" value="([^"]+)"',r.text)[1]
-            form={'csrf':'wrong','action':'identity','account':'','username':'friend','password':'secret','label':'Ami','email':'friend@example.invalid'};self.assertEqual(requests.post(base,data=form,timeout=3).status_code,403);form['csrf']=csrf
+            form={'csrf':'wrong','action':'identity','account':'','username':'friend','password':'secret','seat_url':'159821','label':'Ami','email':'friend@example.invalid'};self.assertEqual(requests.post(base,data=form,timeout=3).status_code,403);form['csrf']=csrf
             self.assertEqual(requests.post(base,data=form,allow_redirects=False,timeout=3).status_code,303);self.assertEqual(len(s.list()),2)
         finally:server.shutdown();server.server_close()
     def test_global_diagnostic_zip_all_accounts_and_retained_reports(self):
-        s=self.store();self.owner(s);friend=self.friend(s);empty=s.save('','Autre','',raw('another',159820))
+        s=self.store();self.owner(s);friend=self.friend(s);empty=s.save('','Autre','',raw('another',159823))
         c=coordinator.Coordinator(s,FakePool())
         main_report={'events':[{'test':'run_started','seat_id':159820}],'complete':False}
         friend_report={'events':[{'test':'booking_result','result':'unknown'}],'complete':True}

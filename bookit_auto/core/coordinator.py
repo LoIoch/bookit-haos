@@ -220,7 +220,12 @@ class Coordinator:
                     if not exists(root/'cancellations'/(r['date']+'.json')):occupied.append((a['id'],(r['date'],r['start'],r['end'],{r['seat_id']})))
             # All due higher-priority requests are reserved locally before lower-priority dispatch.
             # If no non-conflicting seat, wait within the existing opening window; do not consume claim.
-            waiting_recovery=set()
+            waiting_recovery=set();plans={};primary_claims=[]
+            # Validate legacy duplicates without editing stored preferences or replaying claims.
+            duplicate_primary={item['id'] for group in accounts.primary_conflicts(rows).values() for item in group[1:]}
+            # First collect all eligible requests, before any worker receives its list.
+            # A preferred backup of an earlier account must not steal a distinct primary
+            # from a later account whose overlapping request is already scheduled.
             for a,cfg,root in valid:
                 ident=a['id']
                 pending=recovery.pending(cfg,root,now,active=ident in self.active)
@@ -228,9 +233,6 @@ class Coordinator:
                 if pending:
                     planned,opening,guard,journal=pending
                     waiting_recovery.add(ident)
-                    if now<datetime.fromisoformat(journal['due_at']):
-                        self.results[ident]='booking:retry_waiting'
-                        continue
                     plan=(planned,opening,guard)
                 else:plan=intent(cfg,root,now)
                 if not plan:
@@ -240,10 +242,30 @@ class Coordinator:
                         except (OSError,ValueError,TypeError,KeyError):pass
                     continue
                 planned,opening,guard=plan
+                if ident in duplicate_primary and not planned.get('job_id') and not planned.get('immediate'):
+                    self.record_booking_wait(ident,opening,now,'duplicate_primary',planned=planned)
+                    self.results[ident]='duplicate_primary';continue
+                plans[ident]=(plan,journal)
+                request=wanted(planned,opening)
+                primary=planned.get('candidate_seats',(planned['ids']['seat_id'],))[0]
+                first=(*request[:3],{primary})
+                # For explicit one-off intents sharing the same first seat, preserve
+                # existing account priority. Distinct first seats are all protected.
+                if not any(conflicts(first,r) and primary in r[3] for _,r in primary_claims):
+                    primary_claims.append((ident,first))
+            for a,cfg,root in valid:
+                ident=a['id']
+                if ident not in plans:continue
+                (planned,opening,guard),journal=plans[ident]
+                if journal and now<datetime.fromisoformat(journal['due_at']):
+                    self.results[ident]='booking:retry_waiting';continue
                 if ident in self.active:
                     self.record_booking_wait(ident,opening,now,'account_busy',self.active[ident][1],planned)
-                    occupied.append((ident,wanted(planned,opening)));continue
+                    reserved=candidate_filter(planned,opening,[x for owner,x in primary_claims if owner!=ident])
+                    if reserved:occupied.append((ident,wanted(reserved,opening)))
+                    continue
                 blockers=[x for owner,x in occupied if owner!=ident]
+                blockers += [x for owner,x in primary_claims if owner!=ident]
                 blockers += [r for owner,(_,_,r) in self.active.items() if owner!=ident and r is not None]
                 filtered=candidate_filter(planned,opening,blockers)
                 if filtered is None:

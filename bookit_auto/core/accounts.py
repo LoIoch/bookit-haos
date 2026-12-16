@@ -38,6 +38,19 @@ def validate(raw):
     if cfg['mode']=='schedule' and not cfg['username'].strip():raise ValueError('missing_user')
     return cfg
 
+def primary_seat(raw):
+    return seat_resolver.seat_id(str(raw.get('seat_url',DEFAULT['seat_url'])))
+
+def primary_conflicts(items):
+    """Existing installations may contain duplicates: do not rewrite their data."""
+    groups={}
+    for item in items:
+        try:seat=primary_seat(item['raw'])
+        except (ValueError,TypeError,KeyError):continue
+        groups.setdefault(seat,[]).append(item)
+    return {seat:group for seat,group in groups.items() if len(group)>1}
+
+
 class Store:
     def __init__(self,root,legacy=None):
         self.root=Path(root);ensure_directory(self.root)
@@ -96,13 +109,19 @@ class Store:
     def save(self,ident,label,email,raw):
         # Per-account writes cannot change the installation-wide trigger.
         raw={**raw,'trigger':self.booking_trigger()}
-        validate(raw)
+        cfg=validate(raw)
+        primary=cfg['ids']['seat_id']
         label=label.strip();email=email.strip().casefold() or None
         if not 1<=len(label)<=60 or (email and (len(email)>254 or not EMAIL.fullmatch(email))):raise ValueError('invalid_identity')
         login=raw['username'].strip().casefold()
         if not login and ident!='owner':raise ValueError('missing_login')
         with self.connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            for other in c.execute('SELECT id,config FROM accounts').fetchall():
+                if other['id']==ident:continue
+                try:seat=primary_seat(self.decrypt(other['config']))
+                except (ValueError,TypeError,KeyError):continue
+                if seat==primary:raise ValueError('duplicate_primary')
             if ident:
                 old=c.execute('SELECT login FROM accounts WHERE id=?',(ident,)).fetchone()
                 if old is None:raise ValueError('unknown_account')

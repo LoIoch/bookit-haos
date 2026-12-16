@@ -1,3 +1,10 @@
+# 1.0.0-beta.16
+
+- Place principale unique entre comptes : contrôle atomique lors de l’enregistrement, champ requis lors de l’ajout d’un compte et message d’erreur explicite. Les anciens doublons sont signalés en rouge ; le planning récurrent des comptes moins prioritaires est bloqué jusqu’à correction.
+- Le coordinateur protège d’abord les premières places distinctes des demandes simultanées dont les horaires se chevauchent, puis filtre les alternatives. Quatre comptes aux places principales distinctes peuvent donc réserver en parallèle malgré une même liste d’alternatives. Les choix ponctuels identiques et alternatives communes restent arbitrés par priorité.
+- À l’ouverture, seule la place principale est préparée à l’avance si son identité est vérifiable. Les autres places sont découvertes et testées dans l’ordre uniquement si le candidat précédent échoue. La courte revérification d'une grille d'ouverture non disponible reste autorisée pour le premier candidat, sans relancer les refus/limites.
+- Tests hors ligne : quatre comptes avec 31 alternatives partagées, unicité et conflits hérités, horaires non chevauchants, refus HTTP explicite et absence de découverte des alternatives si la principale convient.
+
 # 1.0.0-beta.15
 
 - Panneau de surveillance unique en tête de la journée sélectionnée : état arrêté distinct, créneau explicite et ancienne vérification identifiée.

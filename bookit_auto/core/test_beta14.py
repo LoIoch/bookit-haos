@@ -50,7 +50,7 @@ class WatchPersistenceTests(unittest.TestCase):
         self.assertIn('31 place(s)',self.render('diagnostics'))
         self.assertIn('programmation enregistrée',self.render('diagnostics'))
         self.c.stop_watch('owner',DAY,NOW)
-        self.assertIn('Surveillance terminée',self.render('planning'))
+        self.assertIn('Surveillance arrêtée',self.render('planning'))
         self.assertIn('Surveillance arrêtée',self.render('diagnostics'))
     def test_edit_preserves_id_and_changes_first_wave(self):
         old=self.create()

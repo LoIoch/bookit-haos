@@ -1,3 +1,10 @@
+# 1.0.0-beta.15
+
+- Panneau de surveillance unique en tête de la journée sélectionnée : état arrêté distinct, créneau explicite et ancienne vérification identifiée.
+- Une surveillance en attente peut être éditée ou supprimée ; une surveillance terminée ou arrêtée peut être supprimée ou réactivée explicitement depuis ses paramètres préremplis. La réactivation crée une nouvelle demande et ne relance pas les anciennes tentatives.
+- La suppression conserve les réservations, codes, protections de soumission et rapports ; une réservation liée en attente est arrêtée, une opération déjà en cours doit se terminer avant suppression. Les actions sur un ancien identifiant sont refusées.
+- Tests hors ligne reproduisant une ancienne surveillance arrêtée de vendredi, édition/réactivation, suppression et protection contre les doublons.
+
 # 1.0.0-beta.14
 
 - Surveillance persistante visible dans le calendrier, l’accueil et les diagnostics, y compris avant le jour choisi et après la fin ; modification des horaires et places en attente.

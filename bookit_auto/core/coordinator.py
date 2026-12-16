@@ -103,7 +103,7 @@ class Coordinator:
             if recovery.pending(cfg,root,now):raise ValueError('recovery_near')
             watch_v1.sync(root,cfg,now)
             return watch_v1.create(root,cfg,now,day,earliest,latest,end,seats,opening)
-    def update_watch(self,ident,day,earliest,latest,end,seats,opening,now=None):
+    def update_watch(self,ident,day,earliest,latest,end,seats,opening,now=None,*,watch_id=None):
         now=now or datetime.now(accounts.configuration.TZ)
         with self.lock:
             a=next((x for x in self.store.list() if x['id']==ident),None)
@@ -111,13 +111,26 @@ class Coordinator:
             if ident in self.active:raise ValueError('account_busy')
             cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
             watch_v1.sync(root,cfg,now)
-            return watch_v1.modify(root,cfg,now,day,earliest,latest,end,seats,opening)
-    def stop_watch(self,ident,day,now=None):
+            return watch_v1.modify(root,cfg,now,day,earliest,latest,end,seats,opening,watch_id)
+    def stop_watch(self,ident,day,now=None,*,watch_id=None):
         with self.lock:
             if not any(a['id']==ident for a in self.store.list()):raise ValueError('account')
-            root=self.store.root_for(ident);row=watch_v1.read(root)
-            if not row or row['date']!=day:raise ValueError('watch_exists')
+            root=self.store.root_for(ident);row=watch_v1.expected(root,day,watch_id)
             return watch_v1.stop(root,row,now or datetime.now(accounts.configuration.TZ),ident in self.active and self.active[ident][1]=='booking')
+    def restart_watch(self,ident,day,earliest,latest,end,seats,opening,watch_id,now=None):
+        now=now or datetime.now(accounts.configuration.TZ)
+        with self.lock:
+            a=next((x for x in self.store.list() if x['id']==ident),None)
+            if a is None:raise ValueError('account')
+            root=self.store.root_for(ident);cfg=accounts.validate(a['raw'])
+            if ident in self.active:raise ValueError('account_busy')
+            if recovery.pending(cfg,root,now):raise ValueError('recovery_near')
+            return watch_v1.restart(root,cfg,now,day,earliest,latest,end,seats,opening,watch_id)
+    def delete_watch(self,ident,day,watch_id,now=None):
+        with self.lock:
+            if not any(a['id']==ident for a in self.store.list()):raise ValueError('account')
+            if ident in self.active:raise ValueError('account_busy')
+            return watch_v1.delete(self.store.root_for(ident),now or datetime.now(accounts.configuration.TZ),day,watch_id)
     def availability(self,ident,day,start,end):
         from datetime import date,time as daytime,timedelta
         now=datetime.now(accounts.configuration.TZ);day=date.fromisoformat(day);start=daytime.fromisoformat(start);end=daytime.fromisoformat(end)

@@ -77,22 +77,29 @@ MONTHS=('janvier','février','mars','avril','mai','juin','juillet','août','sept
 def watch_label(row):
     return watch_v1.LABELS.get(row.get('reason'),report_web.CYCLE_LABELS.get(row.get('reason'),'Surveillance terminée'))
 
-def watch_details(row,now):
-    parts=['<p><strong>'+e(watch_v1.state_label(row,now))+'</strong> · '+e(short_day(row['date']))+'</p>',
-           '<p>'+e(row['earliest']+' – '+row['latest']+' (début) · fin '+row['end'])+' · '+e(len(row['seats']))+' place(s)</p>',
-           '<p class="muted">Ouverture '+e(row.get('opening',watch_v1.DEFAULT_OPENING))+' · enregistrée le '+e(report_web.date_label(row['created_at']))+' · '+e(watch_label(row))+' · '+e(row['scans'])+' série(s)</p>']
+def watch_details(row,now,show_date=True):
+    state=watch_v1.state_label(row,now)
+    reason=watch_label(row)
+    parts=['<p><strong>'+e(state)+'</strong>'+(' · '+e(short_day(row['date'])) if show_date else '')+'</p>',
+           '<p>Début entre '+e(row['earliest'])+' et '+e(row['latest'])+' · Fin à '+e(row['end'])+' · '+e(len(row['seats']))+' place(s)</p>']
     if row['state']=='waiting':
         next_at=max(watch_v1.first_scan(row),watch_v1.aware(row['next_at']))
         cutoff=recovery.instant_cutoff(*watch_v1.times(row)[1:])
-        if next_at<cutoff:parts.append('<p><strong>Prochaine vérification prévue : '+e(report_web.date_label(next_at.isoformat()))+'</strong></p>')
+        if next_at<cutoff:parts.append('<p><strong>Prochaine vérification : '+e(report_web.date_label(next_at.isoformat()))+'</strong></p>')
         else:parts.append('<p>Dernière série programmée ; échéance '+e(report_web.date_label(cutoff.isoformat()))+'</p>')
-    if row.get('last_at'):parts.append('<p><small>Dernière vérification : '+e(report_web.date_label(row['last_at']))+'</small></p>')
-    if row.get('updated_at'):parts.append('<p><small>Modifiée le '+e(report_web.date_label(row['updated_at']))+'</small></p>')
-    if 'opening' not in row:parts.append('<p class="muted">Horaire par défaut à vérifier (ancienne surveillance).</p>')
+    if reason!=state and row.get('reason')!='scheduled':parts.append('<p class="muted">'+e(reason)+'</p>')
+    if 'opening' in row:parts.append('<p class="muted">Ouverture de la bibliothèque : '+e(row['opening'])+'</p>')
+    elif row['state']!='finished':parts.append('<p class="muted">Heure d’ouverture à confirmer (08:00 par défaut).</p>')
+    if row.get('last_at'):
+        old_check=watch_v1.aware(row['last_at']).date().isoformat()!=row['date']
+        parts.append('<p><small>'+('Ancien contrôle avant le jour demandé : ' if old_check else 'Dernière vérification : ')+e(report_web.date_label(row['last_at']))+' · '+e(row['scans'])+' série(s)</small></p>')
+    else:parts.append('<p><small>Aucune vérification effectuée.</small></p>')
+    if show_date:parts.append('<p><small>Enregistrée le '+e(report_web.date_label(row['created_at']))+'</small></p>')
     return ''.join(parts)
 
 def watch_form(ident,csrf,ds,row,action):
-    return form(csrf,action,ident)+hidden('date',ds)+'<div class="watch-fields">'+field('opening','Ouverture de la bibliothèque',row['opening'],'time','required')+field('earliest','Début au plus tôt',row['earliest'],'time','required')+field('latest','Début au plus tard',row['latest'],'time','required')+field('end','Fin souhaitée',row['end'],'time','required')+'</div>'+seat_field('seats','Places (ordre de préférence)',', '.join(map(str,row['seats'])))+'<button>'+('Enregistrer les modifications' if action=='watch_update' else 'Surveiller et réserver')+'</button></form>'
+    labels={'watch_update':'Enregistrer les modifications','watch_restart':'Réactiver avec ces réglages','watch_start':'Surveiller et réserver'}
+    return form(csrf,action,ident)+hidden('date',ds)+(hidden('watch_id',row['id']) if 'id' in row else '')+'<div class="watch-fields">'+field('opening','Ouverture de la bibliothèque',row['opening'],'time','required')+field('earliest','Début au plus tôt',row['earliest'],'time','required')+field('latest','Début au plus tard',row['latest'],'time','required')+field('end','Fin souhaitée',row['end'],'time','required')+'</div>'+seat_field('seats','Places (ordre de préférence)',', '.join(map(str,row['seats'])))+'<button>'+labels[action]+'</button></form>'
 
 def watch_diagnostics(ident,root,now):
     row=watch_v1.read(root)
@@ -105,15 +112,29 @@ def watch_panel(ident,csrf,root,cfg,now,selected,pair,busy,protected):
     if not row and exists(watch_v1.path(root)):
         return '<p class="notice">Fichier de surveillance illisible — vérifier les diagnostics.</p>'
     if row and row['date']==ds:
-        parts.append('<section class="day-action watch-box"><div class="line"><strong>Surveillance enregistrée</strong><a href="'+e(url(ident,'planning',day=ds))+'#calendar">Actualiser</a></div>'+watch_details(row,now))
+        finished=row['state']=='finished'
+        parts.append('<section class="day-action watch-box'+(' watch-ended' if finished else '')+'"><div class="line"><strong>Surveillance</strong><a href="'+e(url(ident,'planning',day=ds))+'#calendar">Actualiser</a></div>'+watch_details(row,now,show_date=False))
         parts.append('<details><summary>Places enregistrées ('+e(len(row['seats']))+')</summary><p class="seat-list">'+e(', '.join(map(str,row['seats'])))+'</p></details>')
-        if row['state']!='finished':
-            if row['state']=='waiting' and not busy and not protected:
-                params={**row,'opening':row.get('opening',watch_v1.DEFAULT_OPENING)}
-                parts.append('<details><summary><strong>Modifier la surveillance</strong></summary>'+watch_form(ident,csrf,ds,params,'watch_update')+'</details>')
-            parts.append(form(csrf,'watch_stop',ident)+hidden('date',ds)+'<button class="secondary">Arrêter la surveillance</button></form></section>')
-            return ''.join(parts)
-        parts.append('</section>')
+        can_edit=not busy and not protected and cfg is not None and cfg['consent'] and cfg['username'] and cfg['password'] and recovery.instant_open(selected,now)
+        if can_edit and row['state'] in ('waiting','finished'):
+            params={**row,'opening':row.get('opening',watch_v1.DEFAULT_OPENING)}
+            action='watch_restart' if finished else 'watch_update'
+            label='Modifier et réactiver' if finished else 'Modifier la surveillance'
+            parts.append('<details class="watch-edit"><summary class="button secondary">'+label+'</summary>'+watch_form(ident,csrf,ds,params,action)+'</details>')
+        elif finished and protected:
+            parts.append('<p class="muted">Une réservation ou une soumission existe déjà : aucune réactivation possible.</p>')
+        elif busy:
+            parts.append('<p class="muted">Opération en cours. Les modifications et la suppression seront disponibles à sa fin.</p>')
+        elif finished and not recovery.instant_open(selected,now):
+            parts.append('<p class="muted">Cette journée n’est plus réservable.</p>')
+        actions=[]
+        if not finished:
+            actions.append(form(csrf,'watch_stop',ident)+hidden('date',ds)+hidden('watch_id',row['id'])+'<button class="secondary">Arrêter la surveillance</button></form>')
+        if not busy:
+            actions.append(form(csrf,'watch_delete',ident)+hidden('date',ds)+hidden('watch_id',row['id'])+'<button class="secondary watch-delete">Supprimer la surveillance</button></form>')
+        if actions:parts.append('<div class="watch-actions">'+''.join(actions)+'</div>')
+        if not busy:parts.append('<p class="muted"><small>La suppression ne touche ni aux réservations, ni aux codes, ni aux journaux conservés.</small></p>')
+        return ''.join(parts)+'</section>'
     if protected or busy or cfg is None or not cfg['consent'] or not cfg['username'] or not cfg['password'] or not recovery.instant_open(selected,now):return ''.join(parts)
     if row and row['state']!='finished':
         return ''.join(parts)+'<p class="muted">Surveillance déjà enregistrée le <a href="'+e(url(ident,'planning',day=row['date']))+'#calendar">'+e(short_day(row['date']))+'</a>.</p>'
@@ -150,7 +171,7 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
                 label='Annulée' if exists(root/'cancellations'/(ds+'.json')) else ('Confirmée' if row['state']=='confirmed' else 'Incertaine')
                 time_label=row['start']+' – '+row['end'];styles.append('booked' if label=='Confirmée' else 'attention')
             elif watch and watch['date']==ds:
-                label=watch_v1.state_label(watch,now);time_label=watch['earliest']+' – '+watch['end'];styles.append('custom-day')
+                label=watch_v1.state_label(watch,now);time_label=watch['earliest']+' – '+watch['end'];styles.append('skipped' if watch['state']=='finished' else 'custom-day')
             elif ds in attempts:
                 attempt=attempts[ds];label=recovery_label(attempt);time_label=attempt['intent']['start']+' – '+attempt['intent']['end'];styles.append('custom-day' if attempt['state'] in ('queued','running') else 'attention')
             elif skip:label='Ignoré';time_label='';styles.append('skipped')
@@ -168,6 +189,9 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
     selected_jobs=[(i,j) for i,j in enumerate(raw.get('scheduled_jobs',[])) if j['date']==ds]
     attempt=attempts.get(ds);protected=exists(root/'bookings'/(ds+'.json'))
     active_attempt=attempt if attempt and attempt['state']!='finished' else None
+    watch_content=watch_panel(ident,csrf,root,cfg,now,selected,pair,busy,protected or bool(active_attempt and not active_attempt.get('watch_id')))
+    watch_first=bool(watch and watch['date']==ds and not row)
+    if watch_first:parts.append(watch_content)
     if row:
         cancelled=exists(root/'cancellations'/(ds+'.json'))
         parts.append('<p><strong>'+e('Annulée' if cancelled else 'Confirmée' if row['state']=='confirmed' else 'À vérifier')+'</strong> · '+e(row['start']+' – '+row['end'])+' · Place '+e(seat_label(row))+'</p><p class="booking-code">Code : '+e(row['checkin_code'] or 'En attente')+'</p>')
@@ -213,7 +237,7 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
         if selected>=now.date():
             action='unskip' if ds in raw.get('skip_dates',[]) else 'skip'
             parts.append(form(csrf,action,ident)+hidden('date',ds)+hidden('calendar','1')+'<button class="secondary">'+('Rétablir le planning de ce jour' if action=='unskip' else 'Ignorer ce jour dans le planning')+'</button></form>')
-    parts.append(watch_panel(ident,csrf,root,cfg,now,selected,pair,busy,protected or bool(active_attempt and not active_attempt.get('watch_id'))))
+    if not watch_first:parts.append(watch_content)
     return ''.join(parts)+'</div></article>'
 
 def next_days_panel(ident,root,history,status,now):
@@ -234,7 +258,7 @@ def next_days_panel(ident,root,history,status,now):
             code=row['checkin_code'] or 'Code en attente' if confirmed else ''
             place='Place '+seat_label(row)
         elif watch and watch['date']==ds:
-            label=watch_v1.state_label(watch,now);hours=watch['earliest']+' – '+watch['end'];style='custom-day';place=watch_label(watch)
+            label=watch_v1.state_label(watch,now);hours=watch['earliest']+' – '+watch['end'];style='skipped' if watch['state']=='finished' else 'custom-day';place=watch_label(watch)
         elif ds in attempts:
             attempt=attempts[ds];label=recovery_label(attempt);hours=attempt['intent']['start']+' – '+attempt['intent']['end'];style='custom-day' if attempt['state'] in ('queued','running') else 'attention';place='Reprise prévue' if attempt['state']=='waiting' else ''
         elif plan:
@@ -349,9 +373,13 @@ def mutate(store,coord,f):
     if action=='watch_start':
         coord.start_watch(ident,f['date'],f['earliest'],f['latest'],f['end'],f.get('seats',''),opening=f.get('opening',watch_v1.DEFAULT_OPENING));return ident,'planning'
     if action=='watch_update':
-        coord.update_watch(ident,f['date'],f['earliest'],f['latest'],f['end'],f.get('seats',''),f['opening']);return ident,'planning'
+        coord.update_watch(ident,f['date'],f['earliest'],f['latest'],f['end'],f.get('seats',''),f['opening'],watch_id=f['watch_id']);return ident,'planning'
     if action=='watch_stop':
-        coord.stop_watch(ident,f['date']);return ident,'planning'
+        coord.stop_watch(ident,f['date'],watch_id=f['watch_id']);return ident,'planning'
+    if action=='watch_restart':
+        coord.restart_watch(ident,f['date'],f['earliest'],f['latest'],f['end'],f.get('seats',''),f['opening'],f['watch_id']);return ident,'planning'
+    if action=='watch_delete':
+        coord.delete_watch(ident,f['date'],f['watch_id']);return ident,'planning'
     if action=='book_now':
         coord.book_now(ident,f['date'],f['start'],f['end'],f.get('seats',''));return ident,'planning'
     if action=='cancel_now':
@@ -477,7 +505,7 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 path=store.root_for(ident)/'reports'/name
                 if not report_web.read_report(path):return self.reply(404,b'Not found')
                 return self.reply(200,path.read_bytes(),'application/json')
-            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'instant_guard':'Une soumission existe déjà pour ce jour. Vérifiez Bookit.', 'instant_cooldown':'Attendez une minute après la précédente demande.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage non expirée : fin au moins 30 minutes après le dernier début et première vérification avant l’échéance.', 'watch_saved':'Surveillance enregistrée. Consultez la prochaine vérification dans le calendrier.', 'watch_updated':'Surveillance modifiée et enregistrée.', 'watch_stopped':'Surveillance arrêtée.', 'invalid_favorites':'Indiquez entre 1 et 100 places au total.', 'duplicate_seats':'La liste contient des IDs en double.', 'invalid_seat_url':'ID ou lien de place invalide.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
+            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'instant_guard':'Une soumission existe déjà pour ce jour. Vérifiez Bookit.', 'instant_cooldown':'Attendez une minute après la précédente demande.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage non expirée : fin au moins 30 minutes après le dernier début et première vérification avant l’échéance.', 'watch_saved':'Surveillance enregistrée. Consultez la prochaine vérification dans le calendrier.', 'watch_updated':'Surveillance modifiée et enregistrée.', 'watch_stopped':'Surveillance arrêtée.', 'watch_restarted':'Surveillance réactivée. Les nouveaux paramètres sont enregistrés.', 'watch_deleted':'Surveillance supprimée du calendrier. Les journaux sont conservés.', 'watch_stale':'La surveillance a changé depuis l’affichage. Actualisez le calendrier.', 'invalid_favorites':'Indiquez entre 1 et 100 places au total.', 'duplicate_seats':'La liste contient des IDs en double.', 'invalid_seat_url':'ID ou lien de place invalide.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
             except (ValueError,OSError,sqlite3.Error):return self.reply(503,b'Local state unavailable')
         def do_POST(self):
             if self.client_address[0]!=trusted_ip:return self.reply(403,b'Forbidden')
@@ -490,11 +518,11 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 f={k:v[0] for k,v in q.items()}
                 if not hmac.compare_digest(f.get('csrf',''),csrf):return self.reply(403,b'Forbidden')
                 with coord.lock:ident,tab=mutate(store,coord,f)
-                extra={'day':f['date']} if tab=='planning' and (f['action'] in ('calendar_save','calendar_reset','edit_job_hours','book_now','cancel_now','watch_start','watch_update','watch_stop') or f.get('calendar')=='1') else {}
-                return self.reply(303,location=url(ident,tab,notice={'book_now':'queued','watch_start':'watch_saved','watch_update':'watch_updated','watch_stop':'watch_stopped'}.get(f['action'],'ok'),**extra)+('#calendar' if extra else ''))
+                extra={'day':f['date']} if tab=='planning' and (f['action'] in ('calendar_save','calendar_reset','edit_job_hours','book_now','cancel_now','watch_start','watch_update','watch_stop','watch_restart','watch_delete') or f.get('calendar')=='1') else {}
+                return self.reply(303,location=url(ident,tab,notice={'book_now':'queued','watch_start':'watch_saved','watch_update':'watch_updated','watch_stop':'watch_stopped','watch_restart':'watch_restarted','watch_delete':'watch_deleted'}.get(f['action'],'ok'),**extra)+('#calendar' if extra else ''))
             except (ValueError,KeyError,TypeError,OSError,sqlite3.Error) as exc:
-                if 'f' in locals() and f.get('action') in ('book_now','cancel_now','calendar_save','calendar_reset','edit_job_hours','watch_start','watch_update','watch_stop') and f.get('date'):
-                    code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('instant_closed','instant_interval','instant_guard','instant_cooldown','recovery_near','schedule_near','account_busy','consent_required','watch_exists','watch_interval','invalid_favorites','duplicate_seats','invalid_seat_url') else 'error'
+                if 'f' in locals() and f.get('action') in ('book_now','cancel_now','calendar_save','calendar_reset','edit_job_hours','watch_start','watch_update','watch_stop','watch_restart','watch_delete') and f.get('date'):
+                    code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('instant_closed','instant_interval','instant_guard','instant_cooldown','recovery_near','schedule_near','account_busy','consent_required','watch_exists','watch_stale','watch_interval','invalid_favorites','duplicate_seats','invalid_seat_url') else 'error'
                     return self.reply(303,location=url(f.get('account','owner'),'planning',day=f['date'],notice=code)+'#calendar')
                 if 'f' in locals() and f.get('action')=='seats':
                     code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('invalid_favorites','duplicate_seats','invalid_seat_url') else 'error'

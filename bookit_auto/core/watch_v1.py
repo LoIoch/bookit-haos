@@ -7,7 +7,7 @@ from pathlib import Path
 import json,secrets,re,requests,time
 from contextlib import nullcontext
 import availability_v1,configuration,engine,recovery,seat_resolver
-from persistence import atomic,exists
+from persistence import atomic,exists,sync_directory
 
 MIN_DURATION=timedelta(minutes=30)
 MAX_SCANS=49
@@ -60,6 +60,7 @@ def first_scan(row):
 
 def state_label(row,now):
     if row['state']=='waiting' and now<first_scan(row):return 'Surveillance programmée'
+    if row['state']=='finished' and row.get('reason')=='cancelled':return LABELS['cancelled']
     return LABELS[row['state']]
 
 def validate_parameters(root,cfg,now,day,earliest,latest,end,seats,opening):
@@ -82,9 +83,14 @@ def create(root,cfg,now,day,earliest,latest,end,seats,opening=DEFAULT_OPENING):
     write(root,row);lifecycle(root,row,'created',now)
     return row
 
-def modify(root,cfg,now,day,earliest,latest,end,seats,opening):
+def expected(root,day,watch_id=None):
     row=read(root)
-    if not row or row['date']!=day or row['state']!='waiting':raise ValueError('watch_exists')
+    if not row or row['date']!=day or (watch_id is not None and row['id']!=watch_id):raise ValueError('watch_stale')
+    return row
+
+def modify(root,cfg,now,day,earliest,latest,end,seats,opening,watch_id=None):
+    row=expected(root,day,watch_id)
+    if row['state']!='waiting':raise ValueError('watch_exists')
     if row['reason']=='scanning':raise ValueError('account_busy')
     params=validate_parameters(root,cfg,now,day,earliest,latest,end,seats,opening)
     row={**row,**params,'reason':'scheduled','updated_at':now.isoformat()}
@@ -158,6 +164,25 @@ def stop(root,row,now,active_booking=False):
         if active_booking or j['state']=='running':raise ValueError('account_busy')
         recovery.cancel_instant(root,now,row['date'])
     return finish(root,row,'cancelled',now)
+
+def restart(root,cfg,now,day,earliest,latest,end,seats,opening,watch_id):
+    row=expected(root,day,watch_id)
+    if row['state']!='finished':raise ValueError('watch_exists')
+    j=linked(root,row)
+    if j and j['state']!='finished':raise ValueError('account_busy')
+    # Explicit reactivation is a new intent. No old scans, counters or cart are reused.
+    return create(root,cfg,now,day,earliest,latest,end,seats,opening)
+
+def delete(root,now,day,watch_id):
+    """Remove only the surveillance intent, never booking guards, codes or reports."""
+    row=expected(root,day,watch_id)
+    if row['state']!='finished':
+        row=stop(root,row,now)
+    j=linked(root,row)
+    if j and j['state']!='finished':raise ValueError('account_busy')
+    path(root).unlink()
+    sync_directory(root)
+    lifecycle(root,row,'deleted',now)
 
 def global_ready(root,now):
     p=root/'watch-last-scan.json'

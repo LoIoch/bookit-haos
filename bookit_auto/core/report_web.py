@@ -109,7 +109,7 @@ def summarize(report):
         kind='warn' if scan.get('result') in ('unknown','server_refused','partial') else 'ok'
         lifecycle=next((e for e in events if e.get('test')=='watch_lifecycle'),{})
         if lifecycle:
-            label='Surveillance : '+{'created':'programmation enregistrée','updated':'modification enregistrée','finished':'terminée','migrated':'horaire migré','deferred':'reportée','interrupted':'vérification interrompue'}.get(lifecycle.get('event'),'état enregistré')
+            label='Surveillance : '+{'created':'programmation enregistrée','updated':'modification enregistrée','deleted':'supprimée du calendrier (historique conservé)','finished':'terminée','migrated':'horaire migré','deferred':'reportée','interrupted':'vérification interrompue'}.get(lifecycle.get('event'),'état enregistré')
             if lifecycle.get('event')=='finished':label+=' · '+CYCLE_LABELS.get(lifecycle.get('reason'),lifecycle.get('reason',''))
             kind='warn' if lifecycle.get('event') in ('interrupted','deferred') or lifecycle.get('reason') in ('server_refused','submission_unknown','storage_error') else 'ok' 
     cycle=next((e for e in reversed(events) if e.get('test')=='cycle_result'),{})

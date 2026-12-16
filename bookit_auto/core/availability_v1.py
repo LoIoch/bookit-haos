@@ -33,19 +33,27 @@ def verify(r):
     if r.status_code!=200 or len(r.content)>2_000_000:raise engine.Stop('response')
 
 def probe(s,seat,day):
-    app.select_seat(seat)
-    r=s.get(app.SEAT,headers={'Accept':'text/html'},timeout=(3,5),allow_redirects=False)
-    verify(r)
-    ids,metadata=seat_resolver.detect(r,seat)
-    if ids is None and seat==159820 and metadata.get('page_verified') and metadata.get('candidate_count')==0:
-        ids={'seat_id':159820,'eid':10407,'gid':2839,'lid':878}
-    if ids is None:raise engine.Stop('seat')
-    app.configure_seat(ids)
-    r=s.post(app.BASE+'/spaces/availability/grid',data=engine.grid_fields(app,day),headers={'Accept':'application/json','X-Requested-With':'XMLHttpRequest','Origin':app.BASE,'Referer':app.SEAT},timeout=(3,8),allow_redirects=False)
-    verify(r);j=r.json()
-    if not isinstance(j,dict):raise engine.Stop('grid')
-    if j.get('limitIssues') or j.get('error'):raise ProbeRefused('server_refused')
-    return engine.available(app,j,day)
+    original=app.IDS.copy()
+    try:
+        app.select_seat(seat)
+        r=s.get(app.SEAT,headers={'Accept':'text/html'},timeout=(3,5),allow_redirects=False)
+        verify(r)
+        ids,metadata=seat_resolver.detect(r,seat)
+        if ids is None and seat==159820 and metadata.get('page_verified') and metadata.get('candidate_count')==0:
+            ids={'seat_id':159820,'eid':10407,'gid':2839,'lid':878}
+        if ids is None:raise engine.Stop('seat')
+        app.configure_seat(ids)
+        r=s.post(app.BASE+'/spaces/availability/grid',data=engine.grid_fields(app,day),headers={'Accept':'application/json','X-Requested-With':'XMLHttpRequest','Origin':app.BASE,'Referer':app.SEAT},timeout=(3,8),allow_redirects=False)
+        verify(r);j=r.json()
+        if not isinstance(j,dict):raise engine.Stop('grid')
+        if j.get('limitIssues') or j.get('error'):raise ProbeRefused('server_refused')
+        return engine.available(app,j,day)
+    finally:
+        # A failed public lookup must not leave the reusable worker with a partial
+        # identity. A subsequent operation chooses/configures its own seat.
+        if len(original)==4:app.configure_seat(original)
+        else:app.select_seat(original['seat_id'])
+
 
 def query(seats,day,start,end,session_factory=requests.Session):
     out=[]

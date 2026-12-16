@@ -3,7 +3,7 @@ from datetime import datetime,date,timedelta
 from pathlib import Path
 import tempfile,unittest
 from unittest.mock import patch,MagicMock
-import accounts,availability_v1,configuration,coordinator,dashboard_v1,engine,recovery,watch_v1,report_web
+import app,accounts,availability_v1,configuration,coordinator,dashboard_v1,engine,recovery,watch_v1,report_web
 from test_v1 import raw,FakePool,guard
 
 NOW=datetime(2026,12,16,7,0,tzinfo=configuration.TZ)
@@ -151,10 +151,10 @@ class WatchTests(unittest.TestCase):
             result=watch_v1.scan(row,[159820,159821,159822],NOW,MagicMock())
         self.assertEqual(result['reason'],'server_refused');self.assertEqual(probe.call_count,2)
     def test_read_only_probe_respects_retry_after(self):
-        session=MagicMock()
+        session=MagicMock();original=app.IDS.copy()
         response=MagicMock(status_code=429,headers={'Retry-After':'60'})
         session.get.return_value=response
         with self.assertRaises(availability_v1.ProbeRefused):availability_v1.probe(session,159820,date.fromisoformat(DAY))
-        session.post.assert_not_called()
+        session.post.assert_not_called();self.assertEqual(app.IDS,original)
 
 if __name__=='__main__':unittest.main()

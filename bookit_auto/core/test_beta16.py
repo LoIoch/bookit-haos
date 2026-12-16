@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile,unittest,threading,re,requests
 from unittest.mock import patch,MagicMock
 from http.server import ThreadingHTTPServer
-import accounts,coordinator,dashboard_v1,configuration,haos,engine,app,job_plan
+import accounts,coordinator,dashboard_v1,configuration,haos,engine,app,job_plan,recovery
 from test_v1 import raw,FakePool,guard,NOW,DAY
 
 class PrimarySeatTests(unittest.TestCase):
@@ -41,6 +41,25 @@ class PrimarySeatTests(unittest.TestCase):
         for args,seat in zip(calls[1:],primaries[1:]):
             self.assertEqual(args[2]['candidate_seats'],(seat,))
         self.assertEqual(len(self.c.active),4)
+    def test_shared_backup_reconsidered_if_principal_occupied(self):
+        self.owner(favorites=['159822'])
+        friend=self.friend('Ami',159821,favorites=['159822'])
+        self.c.tick(NOW)
+        args,f=self.pool.calls[1];cfg=args[2]
+        self.assertEqual(cfg['candidate_seats'],(159821,))
+        self.assertEqual(cfg['dispatch_diagnostic']['excluded_local_seats'],[159822])
+        journal=recovery.read(Path(cfg['recovery_path']))
+        self.assertEqual(journal['intent']['seats'],[159821,159822])
+        events=[{'test':'candidate_result','seat_id':159821,'result':'occupied'},{'test':'booking','result':'requested_interval_unavailable'}]
+        outcome=haos.cycle_outcome(events,self.store.root_for(friend),datetime.fromisoformat(DAY).date(),journal['intent']['seats'])
+        self.assertEqual(outcome,'availability_unverified')
+        self.assertEqual(haos.cycle_outcome(events,self.store.root_for(friend),datetime.fromisoformat(DAY).date(),[159821]),'occupied')
+        guard(self.root,state='confirmed',seat=159820)
+        self.pool.calls[0][1].set_result('confirmed');f.set_result(outcome)
+        self.c.tick(NOW+timedelta(seconds=1))
+        self.c.tick(NOW+timedelta(seconds=31))
+        self.assertEqual(len(self.pool.calls),3)
+        self.assertEqual(self.pool.calls[2][0][2]['candidate_seats'],(159821,159822))
     def test_backup_main_of_friend_not_due_is_available(self):
         self.owner(favorites=['159821'])
         self.friend('Ami',159821,mode='idle')

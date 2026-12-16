@@ -283,6 +283,7 @@ class Coordinator:
                     filtered={**recovery.worker_cfg(filtered,guard,row),'dispatch_diagnostic':{
                         'tick_at':now.isoformat(),'previous_tick_at':previous_tick.isoformat() if previous_tick else None,'submitted_at':datetime.now(accounts.configuration.TZ).isoformat(),
                         'workers_active_before_submit':len(self.active),
+                        'excluded_local_seats':[seat for seat in planned.get('candidate_seats',(planned['ids']['seat_id'],)) if seat not in filtered['candidate_seats']],
                         'waits':wait['waits'] if wait and wait['opening']==opening.isoformat() else [],
                     }}
                     try:

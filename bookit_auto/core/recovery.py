@@ -13,6 +13,7 @@ from persistence import atomic,claim,exists
 DELAYS=(30,60)
 MAX_CYCLES=1+len(DELAYS)
 WINDOW=300
+CURRENT_SLOT=timedelta(minutes=30)
 RETRYABLE={'temporary_error','availability_unverified','pending','worker_interrupted','opening_window_missed','local_error','hold_unverified'}
 RESULTS=RETRYABLE|{'confirmed','submission_unknown','occupied','refused','auth_required','unsafe_response','storage_error','unavailable','expired','configuration_changed','cancelled','retry_exhausted'}
 STATES={'queued','running','waiting','finished'}
@@ -51,6 +52,9 @@ def read(path):
         for key in ('deadline','started_at','due_at'):
             if datetime.fromisoformat(row[key]).tzinfo is None:return None
         if datetime.fromisoformat(row['deadline'])>opening+timedelta(seconds=WINDOW):return None
+        if row.get('instant'):
+            d=date.fromisoformat(wanted['date']);start=datetime.combine(d,configuration.hm(wanted['start']),configuration.TZ);end=datetime.combine(d,configuration.hm(wanted['end']),configuration.TZ)
+            if datetime.fromisoformat(row['deadline'])>instant_cutoff(start,end):return None
         return row
     except (OSError,ValueError,TypeError,KeyError):return None
 
@@ -116,6 +120,12 @@ def instant_open(day,now):
     delta=(day-now.date()).days
     return 0<=delta<4 or delta==4 and now.time()>=time(21)
 
+def instant_cutoff(start,end):
+    """Explicit booking can include the current half-hour, never an elapsed one.
+    The server still has to offer the exact interval on its live grid.
+    """
+    return min(start+CURRENT_SLOT,end)
+
 def instant_configuration(cfg,wanted):
     return {**cfg,'manual_day':date.fromisoformat(wanted['date']),
             'manual_interval':(configuration.hm(wanted['start']),configuration.hm(wanted['end'])),
@@ -125,7 +135,9 @@ def queue_instant(cfg,root,now,day,start,end,seats,*,watch_id=None,watch_scan=No
     if not cfg['consent'] or not cfg['username'] or not cfg['password']:raise ValueError('consent_required')
     day=date.fromisoformat(day);start=configuration.hm(start);end=configuration.hm(end)
     if not instant_open(day,now):raise ValueError('instant_closed')
-    if not start or not end or start>=end or datetime.combine(day,start,tzinfo=now.tzinfo)<=now:raise ValueError('instant_interval')
+    if not start or not end or start>=end:raise ValueError('instant_interval')
+    start_at=datetime.combine(day,start,tzinfo=now.tzinfo);end_at=datetime.combine(day,end,tzinfo=now.tzinfo)
+    if now>=instant_cutoff(start_at,end_at):raise ValueError('instant_interval')
     wanted_seats=[seat_resolver.seat_id(v.strip()) for v in seats.split(',') if v.strip()] if seats.strip() else list(cfg['candidate_seats'])
     if not 1<=len(wanted_seats)<=8 or len(set(wanted_seats))!=len(wanted_seats):raise ValueError('invalid_favorites')
     if exists(root/'bookings'/(day.isoformat()+'.json')):raise ValueError('instant_guard')
@@ -136,7 +148,7 @@ def queue_instant(cfg,root,now,day,start,end,seats,*,watch_id=None,watch_scan=No
         # Preserve evidence before replacing a completed explicit intent.
         if not claim(path.with_name('instant-'+secrets.token_hex(8)+'.lock'),encode(previous)):raise ValueError('storage_error')
     wanted={'opening':now.isoformat(),'date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seats':wanted_seats,'job_id':None}
-    deadline=min(now+timedelta(seconds=WINDOW),datetime.combine(day,start,tzinfo=now.tzinfo))
+    deadline=min(now+timedelta(seconds=WINDOW),instant_cutoff(start_at,end_at))
     cart_seats=set()
     for old in recent(root,now,limit=30):
         if old['intent']['date']==wanted['date'] and now-datetime.fromisoformat(old.get('finished_at',old['started_at']))<timedelta(seconds=WINDOW):

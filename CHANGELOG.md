@@ -1,3 +1,10 @@
+# 1.0.0-beta.13
+
+- Surveillance et réservation immédiate : accepte la demi-heure en cours si la grille officielle propose encore le créneau demandé (jusqu'au début + 30 minutes ou à la fin, selon la première échéance). Suppression du délai arbitraire de trois minutes avant début. La limite vaut aussi pour les reprises et la confirmation finale.
+- Expiration de la surveillance après la dernière demi-heure acceptable, pas au début de celle-ci. Les anciennes demandes et gardes restent conservées.
+- Check-in : réveil du routeur IMAP à la réception d'un nouveau message ; réveil de l’éligibilité après import ou saisie du code. Les contrôles d’identité, de présence, de consentement et de confirmation restent en vigueur ; affichage d'un rappel de check-in dû. Le mode Pause n’est pas modifié.
+- Tests hors ligne sur les bornes : 9 h 01, 9 h 29 et 9 h 30. Le comportement réel du portail doit être validé sur HAOS.
+
 # 1.0.0-beta.12
 
 - Surveillance ponctuelle depuis le calendrier : début au plus tôt et au plus tard, fin fixe, favoris ordonnés. Une consultation initiale puis vérifications limitées le jour choisi vers :01 et :31.

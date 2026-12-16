@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.12'
+VERSION = '1.0.0-beta.13'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -146,6 +146,11 @@ def discover_seat(seat,transport,events,live):
         events.append({'test':'booking','result':'seat_metadata_ambiguous' if metadata.get('candidate_count',0)>1 else 'seat_metadata_unresolved'})
     return found
 
+def manual_interval_expired(cfg,start,end,now):
+    if 'manual_day' not in cfg:return False
+    cutoff=recovery.instant_cutoff(start,end) if cfg.get('immediate') else start
+    return now.replace(tzinfo=None)>=cutoff
+
 def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
     deadline=clock.monotonic()+PREPARATION_RETRY_WINDOW
     restarts=0
@@ -168,7 +173,7 @@ def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
                 selected=choose_interval(cfg,day,transport,events,retry_opening if first else None)
                 if selected is None:break
                 slots,start,end=selected
-                if 'manual_day' in cfg and start<=datetime.now(TZ).replace(tzinfo=None):
+                if manual_interval_expired(cfg,start,end,datetime.now(TZ)):
                     events.append({'test':'booking','result':'manual_start_passed'});return None
                 events.append({'test':'selected_slot','date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':found['seat_id']})
                 stage='cart'
@@ -255,7 +260,7 @@ def perform(cfg,root,events,now,live=False,opening=None):
                 payload=engine.checkout_data(app,r)
             if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
                 events.append({'test':'booking','result':'recovery_deadline_passed'});return
-            if 'manual_day' in cfg and start<=datetime.now(TZ).replace(tzinfo=None):
+            if manual_interval_expired(cfg,start,end,datetime.now(TZ)):
                 events.append({'test':'booking','result':'manual_start_passed'});return
             events.append({'test':'bookit_checkout_ready','result':'success','confirmation_sent':False})
             # Never persist Bookit cart or LibAuth transaction cookies. Final confirmation is never replayed.

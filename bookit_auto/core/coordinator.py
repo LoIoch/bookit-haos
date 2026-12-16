@@ -166,7 +166,10 @@ class Coordinator:
                     if kind=='mail':
                         for mid,state in result:
                             self.store.finish_mail(mid,state)
+                            if state=='applied':self.last_check.pop(ident,None)
                     self.results[ident]=kind+':'+(result if isinstance(result,str) else 'finished')
+                    if kind=='booking' and result in ('confirmed','submission_unknown'):
+                        self.last_mail.pop(ident,None);self.last_check.pop(ident,None)
                     if path is not None:
                         # Normally the worker has already durably recorded its outcome.
                         recovery.finish(path,self.store.root_for(ident),result if isinstance(result,str) else 'unavailable',now)

@@ -100,12 +100,12 @@ class WatchTests(unittest.TestCase):
         self.clock_tick(NOW+timedelta(seconds=1),1001)
         self.assertEqual(watch_v1.read(self.root)['reason'],'unknown');self.assertEqual(len(self.c.pool.calls),0)
     def test_expired_watch_never_scans(self):
-        self.start();self.clock_tick(NOW.replace(hour=10),11800)
+        self.start();self.clock_tick(NOW.replace(hour=10,minute=30),13600)
         self.assertEqual(len(self.pool.calls),0);self.assertEqual(watch_v1.read(self.root)['reason'],'expired')
-    def test_delayed_result_cannot_book_a_past_start(self):
+    def test_delayed_result_cannot_book_an_elapsed_slot(self):
         self.start();self.clock_tick(NOW,1000);row=watch_v1.read(self.root)
         self.pool.calls[0][1].set_result(self.result(row,start='08:30'))
-        self.clock_tick(NOW.replace(hour=8,minute=29),6340)
+        self.clock_tick(NOW.replace(hour=9),8200)
         self.assertEqual(len(self.pool.calls),1)
         self.assertEqual(watch_v1.read(self.root)['reason'],'booking_failed')
     def test_retry_after_blocks_other_accounts(self):

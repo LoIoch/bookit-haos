@@ -93,12 +93,11 @@ def watch_panel(ident,csrf,root,cfg,now,selected,pair,busy,protected):
     if not start or not end:return ''.join(parts)
     earliest=datetime.combine(selected,start,configuration.TZ)
     stop=datetime.combine(selected,end,configuration.TZ)
-    if selected==now.date() and earliest<=now+watch_v1.LEAD:
-        x=now+watch_v1.LEAD
-        earliest=x.replace(second=0,microsecond=0,minute=0)+timedelta(minutes=30 if x.minute<30 else 60)
+    if selected==now.date() and now>=recovery.instant_cutoff(earliest,stop):
+        earliest=now.replace(second=0,microsecond=0,minute=30 if now.minute>=30 else 0)
     latest=min(earliest+timedelta(hours=2),stop-watch_v1.MIN_DURATION)
-    if earliest>latest or latest<=now+watch_v1.LEAD:return ''.join(parts)
-    parts.append('<section class="day-action"><details><summary><strong>Surveiller une place libre</strong></summary><p class="muted">Réservation automatique si un créneau complet est disponible. Première vérification au lancement, puis le jour choisi vers :01 et :31. Le début peut être décalé dans la plage choisie ; la fin reste fixe.</p>')
+    if earliest>latest or now>=recovery.instant_cutoff(latest,stop):return ''.join(parts)
+    parts.append('<section class="day-action"><details><summary><strong>Surveiller une place libre</strong></summary><p class="muted">Réservation automatique si un créneau complet est disponible. Première vérification au lancement, puis le jour choisi vers :01 et :31. Le début peut être décalé dans la plage choisie ; la demi-heure en cours est acceptée si Bookit la propose encore. La fin reste fixe.</p>')
     parts.append(form(csrf,'watch_start',ident)+hidden('date',ds)+'<div class="watch-fields">'+field('earliest','Début au plus tôt',earliest.strftime('%H:%M'),'time','required')+field('latest','Début au plus tard',latest.strftime('%H:%M'),'time','required')+field('end','Fin souhaitée',stop.strftime('%H:%M'),'time','required')+'</div>'+field('seats','Places (ordre de préférence)',','.join(map(str,cfg['candidate_seats'])))+'<button>Surveiller et réserver</button></form></details></section>')
     return ''.join(parts)
 
@@ -144,6 +143,8 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
     if row:
         cancelled=exists(root/'cancellations'/(ds+'.json'))
         parts.append('<p><strong>'+e('Annulée' if cancelled else 'Confirmée' if row['state']=='confirmed' else 'À vérifier')+'</strong> · '+e(row['start']+' – '+row['end'])+' · Place '+e(seat_label(row))+'</p><p class="booking-code">Code : '+e(row['checkin_code'] or 'En attente')+'</p>')
+        if not cancelled and selected==now.date() and row['state']=='confirmed' and checkin.eligibility(row,now) in ('missing_code','awaiting_presence') and checkin.stored_state(root,row) is None:
+            parts.append('<p class="notice">Check-in à effectuer maintenant'+(' — code en attente' if not row['checkin_code'] else '')+'. <a href="https://bookit.lib.uliege.be/r/checkin" target="_blank" rel="noopener noreferrer">Ouvrir le check-in officiel</a></p>')
         if not busy and not cancelled and row['state']=='confirmed' and selected>=now.date():
             parts.append(form(csrf,'code',ident)+hidden('date',ds)+hidden('calendar','1')+field('code','Code reçu',row['checkin_code'],extra='required maxlength="32" autocomplete="off"')+'<button class="secondary">Enregistrer le code</button></form>')
             if row['checkin_code']:parts.append(form(csrf,'delete_code',ident)+hidden('date',ds)+hidden('calendar','1')+switch('confirm_delete','Confirmer la suppression du code')+'<button class="secondary">Supprimer le code</button></form>')
@@ -173,8 +174,12 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
             parts.append('</section>')
         if recovery.instant_open(selected,now) and not (watch and watch['date']==ds and watch['state']!='finished'):
             if cfg['consent'] and cfg['username'] and cfg['password']:
-                parts.append('<section class="day-action"><h4>Réserver maintenant</h4><p class="muted">Demande réelle, sans changer le planning. La réservation doit commencer dans le futur.</p>')
-                parts.append(form(csrf,'book_now',ident)+hidden('date',ds)+'<div class="fields">'+field('start','Début',tm(default_pair[0]),'time','required')+field('end','Fin',tm(default_pair[1]),'time','required')+'</div>'+field('seats','Places souhaitées, par ordre (IDs ou liens)',','.join(map(str,cfg['candidate_seats'])))+'<button>Réserver maintenant</button></form></section>')
+                parts.append('<section class="day-action"><h4>Réserver maintenant</h4><p class="muted">Demande réelle, sans changer le planning. Le créneau peut commencer dans la demi-heure en cours si Bookit le propose encore.</p>')
+                instant_start,instant_end=default_pair
+                if selected==now.date() and instant_start and instant_end and now>=recovery.instant_cutoff(datetime.combine(selected,instant_start,configuration.TZ),datetime.combine(selected,instant_end,configuration.TZ)):
+                    instant_start=now.replace(second=0,microsecond=0,minute=30 if now.minute>=30 else 0).time()
+                    if instant_start>=instant_end:instant_end=None
+                parts.append(form(csrf,'book_now',ident)+hidden('date',ds)+'<div class="fields">'+field('start','Début',tm(instant_start),'time','required')+field('end','Fin',tm(instant_end),'time','required')+'</div>'+field('seats','Places souhaitées, par ordre (IDs ou liens)',','.join(map(str,cfg['candidate_seats'])))+'<button>Réserver maintenant</button></form></section>')
             else:parts.append('<p class="muted">Complétez le compte et son consentement pour réserver.</p>')
         elif not recovery.instant_open(selected,now) and selected>=now.date() and not calendar_v1.editable(selected,cfg,root,now):parts.append('<p class="muted">La journée n’est pas encore ouverte à la réservation immédiate.</p>')
         if selected>=now.date():
@@ -394,6 +399,7 @@ def mutate(store,coord,f):
                 code=f['code'].strip()
                 if not code:raise ValueError('empty_code')
             booking_history.set_code(store.root_for(ident),{'csrf':[f['csrf']],'date':[f['date']],'code':[code]})
+            if code:coord.last_check.pop(ident,None)
         return ident,'planning' if f.get('calendar')=='1' else 'home'
     else:raise ValueError('action')
     coord.save(ident,a['label'],a['email'] or '',raw);return ident,tab
@@ -435,7 +441,7 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 path=store.root_for(ident)/'reports'/name
                 if not report_web.read_report(path):return self.reply(404,b'Not found')
                 return self.reply(200,path.read_bytes(),'application/json')
-            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau doit commencer dans le futur et avoir une fin valide.', 'instant_guard':'Une soumission existe déjà pour ce jour. Vérifiez Bookit.', 'instant_cooldown':'Attendez une minute après la précédente demande.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage de début valide, encore future, et au moins 30 minutes avant la fin.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
+            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'instant_guard':'Une soumission existe déjà pour ce jour. Vérifiez Bookit.', 'instant_cooldown':'Attendez une minute après la précédente demande.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage de début non expirée et une fin située au moins 30 minutes après le dernier début.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
             except (ValueError,OSError,sqlite3.Error):return self.reply(503,b'Local state unavailable')
         def do_POST(self):
             if self.client_address[0]!=trusted_ip:return self.reply(403,b'Forbidden')

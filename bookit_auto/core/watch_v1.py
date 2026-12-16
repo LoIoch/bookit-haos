@@ -8,7 +8,6 @@ import json,secrets,re,requests
 import availability_v1,configuration,engine,recovery,seat_resolver
 from persistence import atomic,exists
 
-LEAD=timedelta(minutes=3)
 MIN_DURATION=timedelta(minutes=30)
 MAX_SCANS=49
 MAX_BOOKING_ROUNDS=3
@@ -54,7 +53,7 @@ def create(root,cfg,now,day,earliest,latest,end,seats):
     d=date.fromisoformat(day)
     if not recovery.instant_open(d,now):raise ValueError('instant_closed')
     start,last,stop=(datetime.combine(d,configuration.hm(v),configuration.TZ) for v in (earliest,latest,end))
-    if not start<=last<=stop-MIN_DURATION or last<=now+LEAD:raise ValueError('watch_interval')
+    if not start<=last<=stop-MIN_DURATION or now>=recovery.instant_cutoff(last,stop):raise ValueError('watch_interval')
     wanted=[seat_resolver.seat_id(s.strip()) for s in seats.split(',') if s.strip()] if seats.strip() else list(cfg['candidate_seats'])
     if not 1<=len(wanted)<=8 or len(set(wanted))!=len(wanted):raise ValueError('invalid_favorites')
     if exists(root/'bookings'/(d.isoformat()+'.json')):raise ValueError('instant_guard')
@@ -92,7 +91,8 @@ def sync(root,cfg,now,active=False):
         row=write(root,{**row,'state':'waiting','reason':'booking_failed'})
     if row['state']=='waiting' and not active and row['reason'] in ('scanning','found'):
         row=write(root,{**row,'reason':'unknown'})
-    if now+LEAD>=times(row)[1]:return finish(root,row,'expired')
+    _,latest,end=times(row)
+    if now>=recovery.instant_cutoff(latest,end):return finish(root,row,'expired')
     if row['scans']>=MAX_SCANS:return finish(root,row,'scan_limit')
     return row
 
@@ -105,7 +105,7 @@ def next_scan(row,now):
     return boundary
 
 def due(row,now):
-    return row and row['state']=='waiting' and now>=aware(row['next_at']) and now+LEAD<times(row)[1]
+    return row and row['state']=='waiting' and now>=aware(row['next_at']) and now<recovery.instant_cutoff(*times(row)[1:])
 
 def begin(root,row,now):
     return write(root,{**row,'reason':'scanning','last_at':now.isoformat(),'next_at':next_scan(row,now).isoformat(),'scans':row['scans']+1})
@@ -138,7 +138,7 @@ def record_global(root,now,pause_until=None):
 def scan(row,seats,now,session_factory=requests.Session):
     """Return only the first matching seat and earliest complete allowed interval."""
     start,latest,end=times(row)
-    floor=max(start,now+LEAD).replace(tzinfo=None)
+    floor=start.replace(tzinfo=None);current=now.replace(tzinfo=None)
     latest=latest.replace(tzinfo=None);end=end.replace(tzinfo=None)
     states=[]
     with session_factory() as s:
@@ -148,7 +148,7 @@ def scan(row,seats,now,session_factory=requests.Session):
                 slots=availability_v1.probe(s,seat,date.fromisoformat(row['date']))
                 matched=None
                 for candidate in sorted(slots):
-                    if not floor<=candidate<=latest or candidate.second or candidate.microsecond:continue
+                    if not floor<=candidate<=latest or candidate.second or candidate.microsecond or current>=recovery.instant_cutoff(candidate,end):continue
                     try:engine.ensure_interval(slots,candidate,end)
                     except engine.Stop:continue
                     matched=candidate;break
@@ -194,7 +194,7 @@ def accept(root,cfg,row,result,now):
     start=datetime.combine(date.fromisoformat(row['date']),configuration.hm(result['start']),configuration.TZ)
     earliest,latest,end=times(row)
     seat=result.get('seat')
-    if seat not in row['seats'] or not max(earliest,now+LEAD)<=start<=latest:return defer(root,row,now,'booking_failed')
+    if seat not in row['seats'] or not earliest<=start<=latest or now>=recovery.instant_cutoff(start,end):return defer(root,row,now,'booking_failed')
     # Preserve the selected preferred seat; later favorites may be used for the same exact interval.
     # The booking coordinator will re-filter to avoid conflicts with other accounts.
     seats=row['seats'][row['seats'].index(seat):]

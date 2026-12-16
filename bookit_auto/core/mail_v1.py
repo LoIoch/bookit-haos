@@ -37,7 +37,7 @@ def parse(data,entry):
 
 class Listener(mail_import.Listener):
     def __init__(self,store,entry=None):
-        super().__init__(store.root,None,entry or '');self.store_db=store;self.live_config=entry is None
+        super().__init__(store.root,None,entry or '');self.store_db=store;self.live_config=entry is None;self.router_wake=threading.Event()
     def process_pending(self):pass # common inbox is routed by a separate thread
     def route_pending(self):
         if self.live_config and not self.store_db.imap_enabled():return
@@ -50,7 +50,7 @@ class Listener(mail_import.Listener):
             while not stop.is_set():
                 try:self.route_pending()
                 except (ValueError,TypeError,KeyError,OverflowError,OSError,sqlite3.Error):self.reason='local_error'
-                stop.wait(10)
+                self.router_wake.wait(10);self.router_wake.clear()
         threading.Thread(target=run,name='bookit-mail-router',daemon=True).start()
     def handle(self,obj):
         event=obj.get('event')
@@ -78,7 +78,7 @@ class Listener(mail_import.Listener):
                 # but the alias is never used to choose the account.
                 if not trusted and not (entry and email and any(a['email']==email for a in rows)):raise ValueError('wrong_sender')
             account='owner' if len(rows)==1 else None
-            if self.store_db.enqueue(account,payload):self.count+=1;self.last='queued'
+            if self.store_db.enqueue(account,payload):self.count+=1;self.last='queued';self.router_wake.set()
             else:self.last='duplicate'
         except (ValueError,TypeError,KeyError,OverflowError,OSError,sqlite3.Error) as exc:
             self.last='ignored_or_error'

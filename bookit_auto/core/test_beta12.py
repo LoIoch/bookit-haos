@@ -17,7 +17,7 @@ class WatchTests(unittest.TestCase):
     def tearDown(self):self.tmp.cleanup()
     def cfg(self):return accounts.validate(self.store.list()[0]['raw'])
     def start(self,now=NOW,day=DAY,earliest='08:00',latest='10:00',end='12:00',seats=''):
-        return self.c.start_watch('owner',day,earliest,latest,end,seats,now)
+        return self.c.start_watch('owner',day,earliest,latest,end,seats,now,opening='06:30')
     def result(self,row,reason='found',seat=159821,start='08:30'):
         return {'id':row['id'],'scan':row['scans'],'reason':reason,'seat':seat,'start':start,'states':[{'seat':seat,'state':'free' if reason=='found' else 'unknown'}]}
     def clock_tick(self,now,mono):
@@ -37,20 +37,20 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(watch_v1.read(self.root)['reason'],'confirmed')
         self.clock_tick(NOW+timedelta(hours=1),4600);self.assertEqual(len(self.pool.calls),2)
         reports=list((self.root/'reports').glob('*.json'))
-        self.assertEqual(len(reports),1)
-        self.assertEqual(report_web.summarize(report_web.read_report(reports[0]))['kind'],'ok')
+        self.assertGreaterEqual(len(reports),3)
+        self.assertTrue(all(report_web.summarize(report_web.read_report(p))['kind']=='ok' for p in reports))
     def test_next_check_only_after_half_hour(self):
         self.start();self.clock_tick(NOW,1000);row=watch_v1.read(self.root)
         self.pool.calls[0][1].set_result(self.result(row,'no_match'))
         self.clock_tick(NOW+timedelta(seconds=5),1005)
-        self.assertEqual(watch_v1.read(self.root)['next_at'],NOW.replace(minute=31).isoformat())
-        self.clock_tick(NOW.replace(minute=30),2800);self.assertEqual(len(self.pool.calls),1)
-        self.clock_tick(NOW.replace(minute=31),2860);self.assertEqual(len(self.pool.calls),2)
-    def test_tomorrow_initial_check_then_start_on_target_day(self):
+        self.assertEqual(watch_v1.read(self.root)['next_at'],NOW.replace(minute=30).isoformat())
+        self.clock_tick(NOW.replace(minute=29),2740);self.assertEqual(len(self.pool.calls),1)
+        self.clock_tick(NOW.replace(minute=30),2800);self.assertEqual(len(self.pool.calls),2)
+    def test_tomorrow_no_initial_check_then_start_on_target_day(self):
         self.start(day='2026-12-17');self.clock_tick(NOW,1000)
-        row=watch_v1.read(self.root);self.assertEqual(row['next_at'],(NOW+timedelta(days=1,minutes=30)).isoformat())
-        self.pool.calls[0][1].set_result(self.result(row,'no_match'));self.clock_tick(NOW+timedelta(seconds=5),1005)
-        self.clock_tick(NOW+timedelta(hours=5),19000);self.assertEqual(len(self.pool.calls),1)
+        row=watch_v1.read(self.root);self.assertEqual(row['next_at'],(NOW+timedelta(days=1)).isoformat())
+        self.clock_tick(NOW+timedelta(hours=5),19000);self.assertEqual(len(self.pool.calls),0)
+        self.clock_tick(NOW+timedelta(days=1),87400);self.assertEqual(len(self.pool.calls),1)
     def test_refusal_stops_no_booking(self):
         self.start();self.clock_tick(NOW,1000);row=watch_v1.read(self.root)
         self.pool.calls[0][1].set_result(self.result(row,'server_refused'));self.clock_tick(NOW+timedelta(seconds=1),1001)
@@ -74,7 +74,7 @@ class WatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'watch_exists'):self.c.book_now('owner',DAY,'08:00','12:00',now=NOW)
     def test_global_throttle_and_priority(self):
         friend=self.store.save('','Pote','',raw('friend',159823,mode='idle'))
-        self.start();self.c.start_watch(friend,DAY,'08:00','10:00','12:00',now=NOW)
+        self.start();self.c.start_watch(friend,DAY,'08:00','10:00','12:00',now=NOW,opening='06:30')
         self.clock_tick(NOW,1000);self.assertEqual(len(self.pool.calls),1)
         self.assertEqual(self.pool.calls[0][0][3],self.root)
         self.pool.calls[0][1].set_result(self.result(watch_v1.read(self.root),'no_match'))
@@ -110,7 +110,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(watch_v1.read(self.root)['reason'],'booking_failed')
     def test_retry_after_blocks_other_accounts(self):
         friend=self.store.save('','Pote','',raw('friend',159823,mode='idle'))
-        self.start();self.c.start_watch(friend,DAY,'08:00','10:00','12:00',now=NOW)
+        self.start();self.c.start_watch(friend,DAY,'08:00','10:00','12:00',now=NOW,opening='06:30')
         self.clock_tick(NOW,1000);row=watch_v1.read(self.root)
         result=self.result(row,'server_refused');result['pause_until']=(NOW+timedelta(hours=1)).isoformat()
         self.pool.calls[0][1].set_result(result);self.clock_tick(NOW+timedelta(seconds=5),1005)

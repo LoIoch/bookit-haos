@@ -15,7 +15,7 @@ def execute(kind,cfg,root,now,opening=None,pending=()):
     if kind=='booking':
         return haos.run_once(cfg,root,now,True,opening)
     if kind=='availability':return availability_v1.run(root,pending,now)
-    if kind=='watch':return watch_v1.scan(pending[0],pending[1],now)
+    if kind=='watch':return watch_v1.scan_burst(pending[0],pending[1],max(now,datetime.now(accounts.configuration.TZ)))
     if kind=='diagnostic':
         haos.run_once(cfg,root,now,False);return None
     if kind=='checkin':
@@ -93,7 +93,7 @@ class Coordinator:
         with self.lock:
             if ident in self.active:raise ValueError('account_busy')
             return recovery.cancel_instant(self.store.root_for(ident),datetime.now(accounts.configuration.TZ),day)
-    def start_watch(self,ident,day,earliest,latest,end,seats='',now=None):
+    def start_watch(self,ident,day,earliest,latest,end,seats='',now=None,*,opening=watch_v1.DEFAULT_OPENING):
         now=now or datetime.now(accounts.configuration.TZ)
         with self.lock:
             a=next((x for x in self.store.list() if x['id']==ident),None)
@@ -102,7 +102,16 @@ class Coordinator:
             if ident in self.active:raise ValueError('account_busy')
             if recovery.pending(cfg,root,now):raise ValueError('recovery_near')
             watch_v1.sync(root,cfg,now)
-            return watch_v1.create(root,cfg,now,day,earliest,latest,end,seats)
+            return watch_v1.create(root,cfg,now,day,earliest,latest,end,seats,opening)
+    def update_watch(self,ident,day,earliest,latest,end,seats,opening,now=None):
+        now=now or datetime.now(accounts.configuration.TZ)
+        with self.lock:
+            a=next((x for x in self.store.list() if x['id']==ident),None)
+            if a is None:raise ValueError('account')
+            if ident in self.active:raise ValueError('account_busy')
+            cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
+            watch_v1.sync(root,cfg,now)
+            return watch_v1.modify(root,cfg,now,day,earliest,latest,end,seats,opening)
     def stop_watch(self,ident,day,now=None):
         with self.lock:
             if not any(a['id']==ident for a in self.store.list()):raise ValueError('account')
@@ -157,11 +166,11 @@ class Coordinator:
                         root=self.store.root_for(ident);a=next((a for a in self.store.list() if a['id']==ident),None)
                         if a is not None:
                             cfg=accounts.validate(a['raw']);row=watch_v1.read(root)
-                            if row and row['state']=='waiting' and result.get('id')==row['id'] and result.get('scan')==row['scans']:
+                            if result.get('reason')=='server_refused':watch_v1.record_global(self.store.root,now,watch_v1.aware(result['pause_until']) if result.get('pause_until') else now+watch_v1.INTERVAL)
+                            if row and result.get('id')==row['id'] and result.get('scan')==row['scans']:
                                 self.watch_reports.append((root,row,result,now,cfg['retention']))
                                 if len(self.watch_reports)>64:self.watch_reports.pop(0)
-                                if result.get('reason')=='server_refused':watch_v1.record_global(self.store.root,now,watch_v1.aware(result['pause_until']) if result.get('pause_until') else now+watch_v1.INTERVAL)
-                                if result.get('reason')=='found' and scheduled_near(cfg,root,now):watch_v1.defer(root,row,now,'booking_failed')
+                                if row['state']=='waiting' and result.get('reason')=='found' and scheduled_near(cfg,root,now):watch_v1.defer(root,row,now,'booking_failed')
                                 else:watch_v1.accept(root,cfg,row,result,now)
                     if kind=='mail':
                         for mid,state in result:
@@ -180,7 +189,8 @@ class Coordinator:
                         recovery.finish(path,self.store.root_for(ident),'worker_interrupted',now)
                     if kind=='watch':
                         root=self.store.root_for(ident);row=watch_v1.read(root)
-                        if row and row['state']=='waiting' and row['reason']=='scanning':watch_v1.write(root,{**row,'reason':'unknown'})
+                        if row and row['state']=='waiting' and row['reason']=='scanning':
+                            row=watch_v1.write(root,{**row,'reason':'unknown'});watch_v1.lifecycle(root,row,'interrupted',now)
                 del self.active[ident]
             if self.pool_broken:
                 if self.active or not self.owns_pool:return
@@ -288,7 +298,7 @@ class Coordinator:
                     self.last_availability=mono
                     try:self.launch(ident,'watch',{},now,pending=(row,seats))
                     except Exception:
-                        watch_v1.write(root,{**row,'reason':'unknown'})
+                        row=watch_v1.write(root,{**row,'reason':'unknown'});watch_v1.lifecycle(root,row,'interrupted',now)
                     break
             # Keep detailed scan evidence in RAM until no booking is active. The
             # watch and submission journals are independently durable.

@@ -43,7 +43,7 @@ def read(path):
         if set(wanted)!={'opening','date','start','end','seats','job_id'}:return None
         if date.fromisoformat(wanted['date']).isoformat()!=wanted['date']:return None
         if not configuration.hm(wanted['start'])<configuration.hm(wanted['end']):return None
-        if not isinstance(wanted['seats'],list) or not 1<=len(wanted['seats'])<=8 or any(type(v) is not int or v<1 for v in wanted['seats']):return None
+        if not isinstance(wanted['seats'],list) or not 1<=len(wanted['seats'])<=seat_resolver.MAX_SEATS or any(type(v) is not int or v<1 for v in wanted['seats']):return None
         if wanted['job_id'] is not None and not re.fullmatch(r'[a-f0-9]{24}',wanted['job_id']):return None
         cart_seats=row.get('cart_seats',[])
         if not isinstance(cart_seats,list) or any(type(v) is not int or v not in wanted['seats'] for v in cart_seats):return None
@@ -138,8 +138,7 @@ def queue_instant(cfg,root,now,day,start,end,seats,*,watch_id=None,watch_scan=No
     if not start or not end or start>=end:raise ValueError('instant_interval')
     start_at=datetime.combine(day,start,tzinfo=now.tzinfo);end_at=datetime.combine(day,end,tzinfo=now.tzinfo)
     if now>=instant_cutoff(start_at,end_at):raise ValueError('instant_interval')
-    wanted_seats=[seat_resolver.seat_id(v.strip()) for v in seats.split(',') if v.strip()] if seats.strip() else list(cfg['candidate_seats'])
-    if not 1<=len(wanted_seats)<=8 or len(set(wanted_seats))!=len(wanted_seats):raise ValueError('invalid_favorites')
+    wanted_seats=seat_resolver.parse_seats(seats,cfg['candidate_seats'])
     if exists(root/'bookings'/(day.isoformat()+'.json')):raise ValueError('instant_guard')
     path=root/'attempts'/'instant.lock';previous=read(path)
     if exists(path):

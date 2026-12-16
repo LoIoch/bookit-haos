@@ -104,7 +104,14 @@ def summarize(report):
     if report.get('mode')=='watch':
         scan=next((e for e in events if e.get('test')=='watch_scan'),{})
         label={'found':'Créneau repéré (surveillance)','no_match':'Surveillance : aucun créneau compatible','unknown':'Surveillance : disponibilité non vérifiée','server_refused':'Surveillance : refus / limitation Bookit'}.get(scan.get('result'),'Surveillance')
-        kind='warn' if scan.get('result') in ('unknown','server_refused') else 'ok'
+        if scan.get('result')=='partial':label='Surveillance : vérification partielle'
+        if scan and scan.get('passes'):label+=' · '+str(scan['passes'])+' passage(s)'
+        kind='warn' if scan.get('result') in ('unknown','server_refused','partial') else 'ok'
+        lifecycle=next((e for e in events if e.get('test')=='watch_lifecycle'),{})
+        if lifecycle:
+            label='Surveillance : '+{'created':'programmation enregistrée','updated':'modification enregistrée','finished':'terminée','migrated':'horaire migré','deferred':'reportée','interrupted':'vérification interrompue'}.get(lifecycle.get('event'),'état enregistré')
+            if lifecycle.get('event')=='finished':label+=' · '+CYCLE_LABELS.get(lifecycle.get('reason'),lifecycle.get('reason',''))
+            kind='warn' if lifecycle.get('event') in ('interrupted','deferred') or lifecycle.get('reason') in ('server_refused','submission_unknown','storage_error') else 'ok' 
     cycle=next((e for e in reversed(events) if e.get('test')=='cycle_result'),{})
     run=next((e for e in events if e.get('test')=='recovery_cycle'),{})
     if cycle:

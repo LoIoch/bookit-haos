@@ -13,6 +13,17 @@ def seat_id(value):
     if not m:raise ValueError('invalid_seat_url')
     return int(m.group(1))
 
+MAX_SEATS=100
+
+def tokens(value):
+    return [v for v in re.split(r'[,;\s]+',value.strip()) if v]
+
+def parse_seats(value,default=()):
+    ids=[seat_id(v) for v in tokens(value)] if value.strip() else list(default)
+    if not 1<=len(ids)<=MAX_SEATS:raise ValueError('invalid_favorites')
+    if len(set(ids))!=len(ids):raise ValueError('duplicate_seats')
+    return ids
+
 def number(v):
     return int(v) if isinstance(v,(str,int)) and not isinstance(v,bool) and re.fullmatch(r'[1-9]\d{0,8}',str(v)) else None
 

@@ -27,7 +27,7 @@ def validate(raw):
     cfg=configuration.options(raw,library_fixed=True)
     if cfg['mode']!='idle' and not cfg['consent']:raise ValueError('consent_required')
     seats=raw.get('favorites',[])
-    if not isinstance(seats,list) or len(seats)>7:raise ValueError('invalid_favorites')
+    if not isinstance(seats,list) or len(seats)>=seat_resolver.MAX_SEATS:raise ValueError('invalid_favorites')
     ids=[cfg['ids']['seat_id']]+[seat_resolver.seat_id(str(v)) for v in seats]
     if len(set(ids))!=len(ids):raise ValueError('duplicate_seats')
     cfg['candidate_seats']=tuple(ids)

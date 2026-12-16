@@ -5,7 +5,7 @@ import seat_resolver, scheduling
 from persistence import exists
 
 MAX_JOBS=50
-MAX_SEATS=8
+MAX_SEATS=seat_resolver.MAX_SEATS
 
 def parse(raw,tz):
     if not isinstance(raw,list) or len(raw)>MAX_JOBS:raise ValueError('invalid_jobs')
@@ -22,7 +22,7 @@ def parse(raw,tz):
         if not at.date()<=day<=at.date()+timedelta(days=4) or start>=end or datetime.combine(day,start,tzinfo=tz)<=at:raise ValueError('invalid_job_interval')
         # Never schedule before the usual J+4 opening. The server remains authoritative.
         if (day-at.date()).days==4 and at.time()<time(21):raise ValueError('before_opening')
-        seats=tuple(seat_resolver.seat_id(v) for v in re.split(r'[,;\n]+',row['seats']))
+        seats=tuple(seat_resolver.seat_id(v) for v in seat_resolver.tokens(row['seats']))
         if not 1<=len(seats)<=MAX_SEATS or len(set(seats))!=len(seats):raise ValueError('invalid_job_seats')
         key=hashlib.sha256(json.dumps([at.isoformat(),day.isoformat(),start.isoformat(),end.isoformat(),seats]).encode()).hexdigest()[:24]
         if key in ids:raise ValueError('duplicate_job')

@@ -1,3 +1,10 @@
+# 1.0.0-beta.14
+
+- Surveillance persistante visible dans le calendrier, l’accueil et les diagnostics, y compris avant le jour choisi et après la fin ; modification des horaires et places en attente.
+- Première consultation le jour demandé, à ouverture de la bibliothèque + 30 min ; ouverture modifiable (08:00 prérempli), puis séries toutes les demi-heures, cinq passages au maximum à cinq secondes d’intervalle après chaque passage. Série bornée à 120 s avant nouvelle consultation de place, sans parallélisme, sans replay ; arrêt au premier créneau compatible ou refus/erreur.
+- Jusqu’à 100 places en ordre de préférence dans les favoris, la réservation immédiate et la surveillance ; espaces, virgules, points-virgules, retours à la ligne. Validation explicite des doublons et IDs invalides, champ multiligne.
+- Rapports JSON de cycle de vie et de chaque passage, avec dates, état, places consultées et résultats. Migration des surveillances actives sans abandonner la demande existante. Tests hors ligne sur 31 places, reprise, modification, cadence, limites et refus serveur.
+
 # 1.0.0-beta.13
 
 - Surveillance et réservation immédiate : accepte la demi-heure en cours si la grille officielle propose encore le créneau demandé (jusqu'au début + 30 minutes ou à la fin, selon la première échéance). Suppression du délai arbitraire de trois minutes avant début. La limite vaut aussi pour les reprises et la confirmation finale.

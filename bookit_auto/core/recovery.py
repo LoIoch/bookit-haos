@@ -15,7 +15,7 @@ MAX_CYCLES=1+len(DELAYS)
 WINDOW=300
 CURRENT_SLOT=timedelta(minutes=30)
 RETRYABLE={'temporary_error','availability_unverified','pending','worker_interrupted','opening_window_missed','local_error','hold_unverified'}
-RESULTS=RETRYABLE|{'confirmed','submission_unknown','occupied','refused','auth_required','unsafe_response','storage_error','unavailable','expired','configuration_changed','cancelled','retry_exhausted'}
+RESULTS=RETRYABLE|{'confirmed','submission_unknown','occupied','outside_hours','refused','auth_required','unsafe_response','storage_error','unavailable','expired','configuration_changed','cancelled','retry_exhausted'}
 STATES={'queued','running','waiting','finished'}
 
 def identity(cfg,opening):

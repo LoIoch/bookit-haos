@@ -99,6 +99,29 @@ def grid_diagnostics(a,j,date):
     entries=classify_slots(a,j,date)
     return [{'start':x.isoformat(),'end':y.isoformat(),'state':state,'checksum_present':bool(c)} for x,y,state,c in entries]
 
+def offered_window(rows,day):
+    """Infer the offered day bounds only from a contiguous, unambiguous grid.
+
+    Include occupied and pending rows. The free slots alone cannot establish
+    the opening/closing bounds. An incomplete or contradictory grid must
+    never silently shorten a requested interval.
+    """
+    half_hour=dt.timedelta(minutes=30)
+    bounds=[]
+    for row in rows:
+        try:
+            a,b=(dt.datetime.fromisoformat(row[k]) for k in ('start','end'))
+        except (ValueError,TypeError,KeyError):return None
+        if (row.get('state') not in ('free','reserved','pending') or
+            a.date()!=day or a.tzinfo is not None or b.tzinfo is not None or
+            a.minute not in (0,30) or a.second or a.microsecond or b-a!=half_hour):
+            return None
+        bounds.append((a,b))
+    bounds.sort()
+    if len(bounds)<2 or any(left[1]!=right[0] for left,right in zip(bounds,bounds[1:])):
+        return None
+    return bounds[0][0],bounds[-1][1]
+
 def ensure_interval(slots,start,end):
     require(start<end,'Fin antérieure ou égale au début')
     x=start

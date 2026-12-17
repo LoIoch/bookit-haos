@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.17'
+VERSION = '1.0.0-beta.18'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -71,9 +71,12 @@ def cache_save(cache,jar,events,stage):
 
 def choose_interval(cfg,day,transport,events,opening=None):
     profile_start,profile_end=interval_for(day,cfg)
-    start=datetime.combine(day,profile_start) if profile_start else None
-    end=datetime.combine(day,profile_end) if profile_end else None
+    requested_start=datetime.combine(day,profile_start) if profile_start else None
+    requested_end=datetime.combine(day,profile_end) if profile_end else None
     for attempt in range(1,4):
+        # Re-evaluate the original intent on each fresh grid, not a previously
+        # shortened interval. A surveillance booking already selected exact hours.
+        start,end=requested_start,requested_end
         events.append({'test':'grid_query','attempt':attempt})
         with scheduling.phase(events,'grid'):
             j=engine.post_json(app,transport,'/spaces/availability/grid',engine.grid_params(app,day,transport.log))
@@ -86,10 +89,30 @@ def choose_interval(cfg,day,transport,events,opening=None):
         if start is None and slots:
             start=min(slots);end=slots[start][0]
         if start is not None:
+            # Try the exact request first; there is no need to infer opening
+            # bounds for an already valid interval.
             try:
                 engine.ensure_interval(slots,start,end)
                 return slots,start,end
             except engine.Stop:pass
+            window=engine.offered_window(rows,day) if not cfg.get('watch_booking') and requested_start is not None else None
+            if window:
+                start,end=max(requested_start,window[0]),min(requested_end,window[1])
+                if start>=end:
+                    events.append({'test':'candidate_result','seat_id':cfg['ids']['seat_id'],'result':'outside_hours'})
+                    events.append({'test':'booking','result':'outside_hours','requested_start':requested_start.strftime('%H:%M'),'requested_end':requested_end.strftime('%H:%M'),'offered_start':window[0].strftime('%H:%M'),'offered_end':window[1].strftime('%H:%M')})
+                    return None
+                if (start,end)!=(requested_start,requested_end):
+                    try:
+                        engine.ensure_interval(slots,start,end)
+                    except engine.Stop:pass
+                    else:
+                        events.append({'test':'interval_adjusted','seat_id':cfg['ids']['seat_id'],'date':day.isoformat(),
+                            'requested_start':requested_start.strftime('%H:%M'),'requested_end':requested_end.strftime('%H:%M'),
+                            'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),
+                            'offered_start':window[0].strftime('%H:%M'),'offered_end':window[1].strftime('%H:%M'),
+                            'reason':'offered_grid_bounds'})
+                        return slots,start,end
         if opening is None or attempt==3 or start is None or not scheduling.may_retry(rows,start,end):break
         delay=scheduling.GRID_RETRY_DELAYS[attempt-1]
         if not scheduling.retry_allowed(opening,datetime.now(TZ),delay):break
@@ -336,7 +359,7 @@ def cycle_outcome(events,root,day,expected_seats=None):
     candidates={e['seat_id']:e['result'] for e in events if e.get('test')=='candidate_result'}
     if candidates:
         states=set(candidates.values())
-        if states=={'occupied'}:return 'occupied' if expected_seats is None or set(expected_seats)<=set(candidates) else 'availability_unverified'
+        if states<= {'occupied','outside_hours'}:return ('occupied' if 'occupied' in states else 'outside_hours') if expected_seats is None or set(expected_seats)<=set(candidates) else 'availability_unverified'
         if 'temporary_error' in states:return 'temporary_error'
         if 'hold_unverified' in states:return 'hold_unverified'
         if 'pending' in states:return 'pending'

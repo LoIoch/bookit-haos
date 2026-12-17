@@ -12,3 +12,16 @@ habituelle, ainsi que les réservations, codes et protections anti-double soumis
 Un créneau incompatible lors d'une demande manuelle sans incident technique ne
 déclenche pas d'alerte rouge. Les reprises en cours restent visibles jusqu'à leur
 résultat ; le calendrier conserve le dernier résultat du jour.
+
+### Horaires réels de réservation
+
+Pour les réservations automatiques et immédiates, si l'intervalle exact n'est
+pas disponible, les bornes peuvent être limitées au premier et dernier
+créneau proposés par la grille Bookit. Exemple : 08:00–22:00 devient
+08:30–22:00 si la grille cohérente ne commence qu'à 08:30. Toutes les lignes
+de la grille, y compris réservées ou en attente, définissent ces bornes.
+Une grille vide, trouée, ambiguë ou contradictoire ne permet pas cet ajustement.
+Le programme n'écourte jamais une demande pour contourner une ligne occupée,
+et ne réserve pas d'heures supplémentaires. Le créneau exact de surveillance
+reste inchangé. Le planning d'origine reste enregistré ; les heures effectives
+sont enregistrées dans la réservation et détaillées dans les diagnostics.

@@ -362,6 +362,9 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
                 try:s=report_web.summarize(r)
                 except (ValueError,TypeError,KeyError):continue
                 parts.append(f'<div class="day-action"><div class="line"><strong>{e(s["label"])}</strong><span>{e(s["time"])}</span><a href="./?{e(urlencode({"account":ident,"report":p.name}))}">JSON</a></div><div class="fields"><p>Total : {e(report_web.duration(s["duration"]))}</p><p>HTTP : {e(report_web.duration(s["http_ms"]))}</p><p>Écritures : {e(report_web.duration(s["checkpoint_ms"]))}</p></div></div>')
+                if s.get('adjustment'):
+                    adj=s['adjustment']
+                    parts.append('<p class="muted">Horaires ajustés à la grille : '+e(adj.get('requested_start'))+' – '+e(adj.get('requested_end'))+' → '+e(adj.get('start'))+' – '+e(adj.get('end'))+'</p>')
                 if r.get('mode')=='watch':
                     scan=next((x for x in r['events'] if x.get('test')=='watch_scan'),None)
                     if scan and scan.get('observations'):

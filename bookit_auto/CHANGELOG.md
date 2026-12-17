@@ -1,3 +1,9 @@
+# 1.0.0-beta.18
+
+- Ajustement des heures au premier/dernier créneau réellement proposé par une grille continue et sans ambiguïté, y compris les lignes occupées. Aucune réduction pour contourner une occupation.
+- Horaires entièrement hors de la grille : résultat explicite, sans reprises inutiles si toutes les places ont été vérifiées.
+- Horaires demandés et ajustés indiqués dans les diagnostics ; surveillance conservée sur son créneau exact.
+
 # 1.0.0-beta.17
 
 - Alertes individuelles ou globales effaçables durablement, sans supprimer les rapports, réservations, codes ni protections.

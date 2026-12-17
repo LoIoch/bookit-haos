@@ -13,6 +13,7 @@ MODES={'idle':'En pause','diagnostic':'Diagnostic (sans confirmation)','schedule
 PHASES={'authentication':'Connexion ULiège','warmup':'Préparation HTTP','wait_opening':'Attente de l’ouverture','grid':'Disponibilités','cart':'Panier','bookit_sso':'Connexion Bookit','checkout':'Confirmation'}
 FAILURES={'seat_metadata_unresolved':'Place non reconnue — vérifier le lien','manual_start_passed':'Heure limite du créneau dépassée','seat_metadata_ambiguous':'Identification de la place ambiguë','unavailable':'Aucune disponibilité','requested_interval_unavailable':'Créneau indisponible','opening_window_missed':'Fenêtre d’ouverture dépassée','booking_limit':'Limite de réservation','server_refused':'Demande refusée par Bookit','consent_declined':'Consentement requis','sso_not_reused':'Session SSO expirée','auth_page':'Authentification interactive nécessaire','http_error':'Erreur HTTP','unexpected_structure':'Réponse Bookit inattendue','not_confirmed':'Connexion non confirmée','duplicate_guard':'Date déjà soumise','error':'Erreur réseau','invalid':'Configuration invalide','stopped':'Erreur locale'}
 FAILURES.update({
+    'outside_hours':'Horaires demandés hors des créneaux proposés',
     'invalid_timestamp':'Horodatage serveur inattendu',
     'grid_missing_slots':'Grille sans liste de créneaux',
     'grid_invalid_slot':'Créneau serveur mal formé',
@@ -33,7 +34,7 @@ FAILURES.update({
 })
 CYCLE_LABELS={
     'confirmed':'Réservation confirmée','submission_unknown':'Confirmation incertaine — vérifier Bookit',
-    'occupied':'Créneau demandé indisponible sur les places vérifiées','hold_unverified':'Blocage temporaire possible de notre propre panier — origine non vérifiée','pending':'Créneau temporairement en attente',
+    'occupied':'Créneau demandé indisponible sur les places vérifiées','outside_hours':'Horaires demandés hors des créneaux proposés','hold_unverified':'Blocage temporaire possible de notre propre panier — origine non vérifiée','pending':'Créneau temporairement en attente',
     'availability_unverified':'Disponibilités non vérifiables ou créneau incomplet',
     'temporary_error':'Incident temporaire','worker_interrupted':'Processus interrompu avant résultat',
     'opening_window_missed':'Fenêtre initiale dépassée','retry_exhausted':'Reprises épuisées — réservation non confirmée',
@@ -157,7 +158,12 @@ def summarize(report):
     manual=next((e for e in events if e.get('test')=='manual_test'),None)
     execution='Surveillance des disponibilités' if report.get('mode')=='watch' else 'Réservation après surveillance' if any(e.get('test')=='immediate_booking' and e.get('source')=='availability_watch' for e in events) else 'Réservation immédiate' if any(e.get('test')=='immediate_booking' for e in events) else ('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
     chosen=next((e for e in reversed(events) if e.get('test')=='selected_slot'),{})
-    return {'execution':execution,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots,'incidents':incidents,'retries':sum(1 for e in events if e.get('test') in ('preparation_retry','grid_retry'))+max(0,run.get('cycle',1)-1)}
+    adjustment=next((e for e in reversed(events) if e.get('test')=='interval_adjusted'
+        and all(e.get(k)==chosen.get(k) for k in ('seat_id','date','start','end'))),None)
+    if adjustment and kind=='ok' and (result.get('result')=='confirmed' or cycle.get('reason')=='confirmed'):
+        label+=' · horaire ajusté'
+
+    return {'execution':execution,'adjustment':adjustment,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots,'incidents':incidents,'retries':sum(1 for e in events if e.get('test') in ('preparation_retry','grid_retry'))+max(0,run.get('cycle',1)-1)}
 
 def _incident_directory(root):
     directory=root/'incidents'

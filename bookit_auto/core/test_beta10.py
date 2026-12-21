@@ -50,7 +50,7 @@ class DurableRecovery(unittest.TestCase):
             with self.subTest(state=state):
                 self.path.unlink(missing_ok=True)
                 recovery.initial(self.path,self.cfg(),self.opening,NOW)
-                guard(self.root,state=state)
+                guard(self.root,state=state,operation_id=recovery.read(self.path)['operation_id'])
                 self.c.tick(self.opening+timedelta(seconds=10))
                 self.assertEqual(len(self.pool.calls),0)
                 self.assertEqual(recovery.read(self.path)['reason'],'confirmed' if state=='confirmed' else 'submission_unknown')
@@ -154,7 +154,7 @@ class DurableRecovery(unittest.TestCase):
         self.assertEqual(recovery.read(self.path)['state'],'waiting')
     def test_durable_final_guard_wins_even_if_unknown_error(self):
         recovery.initial(self.path,self.cfg(),self.opening,NOW)
-        guard(self.root,state='submitted_or_unknown')
+        guard(self.root,state='submitted_or_unknown',operation_id=recovery.read(self.path)['operation_id'])
         self.assertEqual(recovery.finish(self.path,self.root,'local_error',self.opening)['reason'],'submission_unknown')
     def test_guards_cannot_be_reinterpreted_as_other_dates(self):
         row=recovery.initial(self.path,self.cfg(),self.opening,NOW)

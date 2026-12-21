@@ -36,10 +36,10 @@ class V070(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);self.assertEqual(job_plan.active(self.now,cfg,root),j);self.assertIsNone(job_plan.active(self.now.replace(minute=1),cfg,root))
             self.assertTrue(haos.claim(job_plan.guard(root,j)));self.assertIsNone(job_plan.active(self.now,cfg,root));self.assertEqual(job_plan.state(self.now,root,j),'Exécuté — voir rapport')
-    def test_shared_guard(self):
+    def test_history_does_not_block_job(self):
         cfg=self.cfg();j=cfg['jobs'][0]
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);p=root/'bookings';p.mkdir();(p/'2026-12-10.json').write_text('{}');self.assertIsNone(job_plan.active(self.now,cfg,root))
+            root=Path(d);p=root/'bookings';p.mkdir();(p/'2026-12-10.json').write_text('{}');self.assertEqual(job_plan.active(self.now,cfg,root),j)
     def test_job_config_does_not_change_base(self):
         cfg=self.cfg();m=job_plan.configuration(cfg,cfg['jobs'][0]);self.assertEqual(m['candidate_seats'],(159820,171974));self.assertNotIn('manual_day',cfg);self.assertEqual(haos.interval_for(m['manual_day'],m),(time(9),time(18)))
     def exercise_candidates(self,scenario):

@@ -80,7 +80,7 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(engine.Stop):self.prepare(False)
         sleep.assert_not_called()
     @patch.object(haos.clock,'sleep')
-    def test_real_pipeline_recovery_submits_only_once_even_if_unknown(self,sleep):
+    def test_real_pipeline_single_intent_submits_once_even_if_unknown(self,sleep):
         # Exercise the actual final persistent guard with a fake HTTP server response.
         for final_ok in (True,False):
             with self.subTest(final_ok=final_ok),tempfile.TemporaryDirectory() as d:
@@ -95,7 +95,6 @@ class RecoveryTests(unittest.TestCase):
                     if final_ok:session.request.return_value=SimpleNamespace(status_code=200,json=lambda:'<div class="s-lc-eq-success-title">OK</div>')
                     else:session.request.side_effect=requests.ReadTimeout()
                     now=datetime(2026,12,15,21,tzinfo=configuration.TZ)
-                    haos.perform(self.cfg,root,self.events,now,True)
                     haos.perform(self.cfg,root,self.events,now,True)
                     session.request.assert_called_once()
                     self.assertEqual(self.client.call.call_count,7)
@@ -149,10 +148,11 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(len(coord.pool.calls),1)
         cfg=coord.pool.calls[0][0][2]
         self.assertEqual(configuration.interval_for(date.fromisoformat(d),cfg),(time(12,30),time(15,30)))
-    def test_override_locked_on_past_or_existing_guard(self):
+    def test_override_locked_on_past_but_not_existing_history(self):
         with self.assertRaises(ValueError):self.mutate('calendar_save',date=DAY,start='11:00',end='15:00') # preparation already started
         guard(self.root,day='2026-12-15')
-        with self.assertRaises(ValueError):self.mutate('calendar_save',date='2026-12-15',start='11:00',end='15:00')
+        self.mutate('calendar_save',date='2026-12-15',start='11:00',end='15:00')
+        self.assertEqual(configuration.interval_for(date(2026,12,15),self.cfg()),(time(11),time(15)))
     def test_calendar_month_and_date_fields(self):
         self.mutate('calendar_save',date='2026-12-15',start='12:00',end='15:00')
         with patch.object(dashboard_v1,'datetime',wraps=datetime) as clk:

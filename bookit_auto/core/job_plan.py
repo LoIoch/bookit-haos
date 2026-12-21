@@ -1,7 +1,7 @@
 """Explicit one-off personal reservations; no polling or fabricated slots."""
 from datetime import datetime, date, time, timedelta
 import hashlib, json, re
-import seat_resolver, scheduling
+import seat_resolver, scheduling, booking_history
 from persistence import exists
 
 MAX_JOBS=50
@@ -30,7 +30,7 @@ def parse(raw,tz):
     return sorted(jobs,key=lambda j:(j['at'].timestamp(),j['id']))
 
 def guard(root,job):return root/'attempts'/('job-'+job['id']+'.lock')
-def blocked(root,job):return exists(guard(root,job)) or exists(root/'bookings'/(job['day'].isoformat()+'.json'))
+def blocked(root,job):return exists(guard(root,job)) or booking_history.satisfies(root,job['day'],job['start'],job['end'],job['seats'])
 def upcoming(now,cfg,root):
     return [j for j in cfg.get('jobs',[]) if now.timestamp()-j['at'].timestamp()<scheduling.LATE_SECONDS and not blocked(root,j) and j['day'].isoformat() not in cfg.get('skip_dates',())]
 def active(now,cfg,root):
@@ -39,7 +39,7 @@ def configuration(cfg,j):
     return {**cfg,'ids':{'seat_id':j['seats'][0]},'manual_day':j['day'],'manual_interval':(j['start'],j['end']),'candidate_seats':j['seats'],'job_id':j['id']}
 
 def state(now,root,job):
-    if exists(root/'bookings'/(job['day'].isoformat()+'.json')):return 'Date déjà soumise'
     if exists(guard(root,job)):return 'Exécuté — voir rapport'
+    if booking_history.satisfies(root,job['day'],job['start'],job['end'],job['seats']):return 'Déjà satisfait'
     if now.timestamp()-job['at'].timestamp()>=scheduling.LATE_SECONDS:return 'Expiré'
     return 'Programmé'

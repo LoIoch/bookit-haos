@@ -43,22 +43,22 @@ class ImmediateTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.book(day=day,start=start,end=end)
         self.book(now=NOW.replace(hour=21),day='2026-12-19')
         with self.assertRaises(ValueError):self.book(now=NOW.replace(hour=21),day='2026-12-19')
-    def test_final_guard_is_authoritative(self):
+    def test_old_submission_does_not_block_new_intent(self):
         guard(self.root,day=DAY)
-        with self.assertRaisesRegex(ValueError,'instant_guard'):self.book()
-        self.assertFalse(self.path.exists())
-    def test_guard_after_queue_prevents_dispatch(self):
+        self.book()
+        self.assertTrue(self.path.exists())
+        self.assertEqual(recovery.read(self.path)['state'],'queued')
+    def test_old_submission_after_queue_does_not_prevent_dispatch(self):
         self.book();guard(self.root,day=DAY);self.c.tick(NOW)
-        self.assertEqual(len(self.pool.calls),0)
-        self.assertEqual(recovery.read(self.path)['reason'],'submission_unknown')
+        self.assertEqual(len(self.pool.calls),1)
+        self.assertEqual(recovery.read(self.path)['state'],'running')
     def test_expiry_without_dispatch_no_late_booking(self):
         self.book();self.c.tick(NOW+timedelta(seconds=301))
         self.assertEqual(len(self.pool.calls),0);self.assertEqual(recovery.read(self.path)['reason'],'expired')
     def test_cancel_queue_and_archive(self):
         self.book();recovery.cancel_instant(self.root,NOW+timedelta(seconds=1),DAY)
         self.c.tick(NOW+timedelta(seconds=2));self.assertEqual(len(self.pool.calls),0)
-        with self.assertRaisesRegex(ValueError,'instant_cooldown'):self.book(NOW+timedelta(seconds=30))
-        self.book(NOW+timedelta(seconds=62))
+        self.book(NOW+timedelta(seconds=2))
         self.assertEqual(len(list((self.root/'attempts').glob('instant-*.lock'))),1)
     def test_cannot_cancel_active(self):
         self.book();self.c.tick(NOW)
@@ -93,7 +93,7 @@ class ImmediateTests(unittest.TestCase):
             html=dashboard_v1.render(self.store,self.c,'owner','planning','csrf',selected_day=DAY).decode()
             home=dashboard_v1.render(self.store,self.c,'owner','home','csrf').decode()
         self.assertIn('VISIBLE123',html);self.assertIn('VISIBLE123',home)
-        self.assertNotIn('name="action" value="book_now"',html)
+        self.assertIn('name="action" value="book_now"',html)
     def test_immediate_near_scheduled_opening_is_refused(self):
         self.store.save('owner','Moi','',raw(thursday=True))
         # Book on another day when the owner's weekly opening is imminent
@@ -123,7 +123,7 @@ class OwnHoldTests(unittest.TestCase):
             row=recovery.finish(path,root,'hold_unverified',NOW,cart_seats=[159820])
             self.assertEqual(row['state'],'waiting');self.assertEqual(row['cart_seats'],[159820])
             recovery.begin(path,row,NOW+timedelta(seconds=30))
-            guard(root,day=row['intent']['date'])
+            guard(root,day=row['intent']['date'],operation_id=recovery.read(path)['operation_id'])
             self.assertEqual(recovery.finish(path,root,'hold_unverified',NOW+timedelta(seconds=31))['reason'],'submission_unknown')
 
 if __name__=='__main__':unittest.main()

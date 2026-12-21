@@ -90,7 +90,7 @@ def official_label(seat):
 
 
 def matching(root, msg):
-    rows=[r for r in booking_history.read(root) if r['date']==msg.day and r['start']==msg.start and r['end']==msg.end and r['state']=='confirmed' and (r['lid']==878 or (r['lid'] is None and r['seat_id'] in KNOWN))]
+    rows=[r for r in booking_history.read(root) if r['date']==msg.day and r['start']==msg.start and r['end']==msg.end and r['state']=='confirmed' and not booking_history.cancelled(root,r) and (r['lid']==878 or (r['lid'] is None and r['seat_id'] in KNOWN))]
     return rows[0] if len(rows)==1 else None
 
 
@@ -108,12 +108,12 @@ def store(root,msg,resolve=official_label,gate=None):
         return 'busy'
     try:
         again=matching(root,msg)
-        if again is None or again['seat_id']!=row['seat_id']: return 'no_match'
+        if again is None or booking_history.key(again)!=booking_history.key(row): return 'no_match'
         if again['checkin_code']: return 'duplicate' if again['checkin_code']==msg.code else 'conflict'
-        target=root/'checkin_codes'/(msg.day+'.txt')
+        target=booking_history.code_path(root,again)
         if atomic(target, msg.code.encode('utf-8'), exclusive=True):
             return 'imported'
-        return 'duplicate' if booking_history.read_code(root,msg.day)==msg.code else 'conflict'
+        return 'duplicate' if booking_history.read_code(root,booking_history.key(again))==msg.code else 'conflict'
     finally:
         if gate is not None:gate.release()
 

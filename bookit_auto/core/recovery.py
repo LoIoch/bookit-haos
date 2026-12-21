@@ -1,13 +1,13 @@
 """Durable, bounded full-process recovery for an already authorised scheduled or immediate booking.
 
 Reuse the scheduling claim itself as the journal; explicit immediate intents have their own journal. Legacy/invalid claims are never
-replayed. The separate date-level submission guard is always authoritative.
+replayed. New intents have their own operation identity; existing reservation dates never block them.
 No credentials, session tokens or cart checksums are persisted here.
 """
 from datetime import datetime,timedelta,date,time
 import re
 import json,secrets
-import configuration,job_plan,scheduling,seat_resolver
+import configuration,job_plan,scheduling,seat_resolver,booking_history
 from persistence import atomic,claim,exists
 
 DELAYS=(30,60)
@@ -32,6 +32,7 @@ def read(path):
         if path.is_symlink() or path.stat().st_size>8192:return None
         row=json.loads(path.read_text())
         if not isinstance(row,dict) or row.get('schema')!=1 or row.get('state') not in STATES:return None
+        if 'operation_id' in row and not re.fullmatch(r'[a-f0-9]{24}',row['operation_id']):return None
         if type(row.get('cycle')) is not int or not 0<=row['cycle']<=MAX_CYCLES:return None
         if row['state']=='queued' and (row['cycle']!=0 or row.get('instant') is not True):return None
         if row['state'] in ('running','waiting') and row['cycle']==0:return None
@@ -62,17 +63,26 @@ def initial(path,cfg,opening,now):
     wanted=identity(cfg,opening)
     start=datetime.fromisoformat(wanted['date']+'T'+wanted['start']).replace(tzinfo=opening.tzinfo)
     deadline=min(opening+timedelta(seconds=WINDOW),start)
-    row={'schema':1,'intent':wanted,'state':'running','cycle':1,'started_at':now.isoformat(),
+    row={'schema':1,'operation_id':secrets.token_hex(12),'intent':wanted,'state':'running','cycle':1,'started_at':now.isoformat(),
          'due_at':now.isoformat(),'deadline':deadline.isoformat(),'reason':None}
     return row if claim(path,encode(row)) else None
 
 def submission_outcome(root,row):
-    day=row['intent']['date'];path=root/'bookings'/(day+'.json')
+    day=row['intent']['date'];operation=row.get('operation_id')
+    if operation:
+        records=[r for r in booking_history.read(root,day=day,include_refused=True) if r['date']==day and r.get('operation_id')==operation]
+        if any(r['state']=='confirmed' for r in records):return 'confirmed'
+        if records and records[0]['state']=='refused':return 'refused'
+        if records:return 'submission_unknown'
+        return None
+    # In-flight journals written before beta.20 retain their original semantics
+    # during migration only; new requests are never associated by date alone.
+    path=root/'bookings'/(day+'.json')
     if not exists(path):return None
     try:
-        if path.is_symlink() or path.stat().st_size>16384:return 'submission_unknown'
-        guard=json.loads(path.read_text())
-        if guard.get('state')=='confirmed' and guard.get('date')==day:return 'confirmed'
+        guard=booking_history.load(path)
+        if guard and guard.get('operation_id'):return None
+        if guard and guard.get('state')=='confirmed':return 'confirmed'
     except (OSError,ValueError,TypeError,AttributeError):pass
     return 'submission_unknown'
 
@@ -114,7 +124,7 @@ def finish(path,root,outcome,now,cart_seats=()):
 def begin(path,row,now):
     # Coordinator alone calls begin; caller verified current plan and date guard.
     if row['state'] not in ('waiting','queued') or now<datetime.fromisoformat(row['due_at']) or now>=datetime.fromisoformat(row['deadline']):raise ValueError('recovery_not_due')
-    return write(path,{**row,'state':'running','cycle':row['cycle']+1,'started_at':now.isoformat(),'previous_reason':row['reason'],'reason':None})
+    return write(path,{**row,'operation_id':row.get('operation_id') or secrets.token_hex(12),'state':'running','cycle':row['cycle']+1,'started_at':now.isoformat(),'previous_reason':row['reason'],'reason':None})
 
 def instant_open(day,now):
     delta=(day-now.date()).days
@@ -139,11 +149,9 @@ def queue_instant(cfg,root,now,day,start,end,seats,*,watch_id=None,watch_scan=No
     start_at=datetime.combine(day,start,tzinfo=now.tzinfo);end_at=datetime.combine(day,end,tzinfo=now.tzinfo)
     if now>=instant_cutoff(start_at,end_at):raise ValueError('instant_interval')
     wanted_seats=seat_resolver.parse_seats(seats,cfg['candidate_seats'])
-    if exists(root/'bookings'/(day.isoformat()+'.json')):raise ValueError('instant_guard')
     path=root/'attempts'/'instant.lock';previous=read(path)
     if exists(path):
         if not previous or previous['state']!='finished':raise ValueError('recovery_near')
-        if now-datetime.fromisoformat(previous.get('finished_at',previous['started_at']))<timedelta(seconds=60):raise ValueError('instant_cooldown')
         # Preserve evidence before replacing a completed explicit intent.
         if not claim(path.with_name('instant-'+secrets.token_hex(8)+'.lock'),encode(previous)):raise ValueError('storage_error')
     wanted={'opening':now.isoformat(),'date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seats':wanted_seats,'job_id':None}
@@ -152,7 +160,7 @@ def queue_instant(cfg,root,now,day,start,end,seats,*,watch_id=None,watch_scan=No
     for old in recent(root,now,limit=30):
         if old['intent']['date']==wanted['date'] and now-datetime.fromisoformat(old.get('finished_at',old['started_at']))<timedelta(seconds=WINDOW):
             cart_seats.update(old.get('cart_seats',[]))
-    row={'schema':1,'instant':True,'intent':wanted,'state':'queued','cycle':0,'started_at':now.isoformat(),
+    row={'schema':1,'operation_id':secrets.token_hex(12),'instant':True,'intent':wanted,'state':'queued','cycle':0,'started_at':now.isoformat(),
          'cart_seats':sorted(cart_seats&set(wanted_seats)),
          'due_at':now.isoformat(),'deadline':deadline.isoformat(),'reason':None}
     if watch_id is not None:row.update(watch_id=watch_id,watch_scan=watch_scan)
@@ -237,7 +245,7 @@ def cancel_changed(root,cfg,now):
             write(path,{**row,'state':'finished','reason':'configuration_changed','finished_at':now.isoformat()})
 
 def worker_cfg(cfg,path,row):
-    return {**cfg,'recovery_path':str(path),'recovery_cycle':row['cycle'],'recovery_deadline':row['deadline'],
+    return {**cfg,'recovery_path':str(path),'operation_id':row.get('operation_id'),'recovery_cycle':row['cycle'],'recovery_deadline':row['deadline'],
             'recovery_previous_reason':row.get('previous_reason'),'recovery_cart_seats':tuple(row.get('cart_seats',[])), 'watch_booking':bool(row.get('watch_id'))}
 
 def recent(root,now,limit=8):

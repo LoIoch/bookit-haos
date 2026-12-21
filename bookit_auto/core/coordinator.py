@@ -35,7 +35,7 @@ def intent(cfg,root,now):
         if not eligible or not scheduling.LATE_SECONDS<=now.timestamp()-opening.timestamp()<recovery.WINDOW:continue
         day=haos.target_for(opening,planned);start,_=haos.interval_for(day,planned)
         if start is None or datetime.combine(day,start,tzinfo=now.tzinfo)<=now:continue
-        if not exists(path) and not exists(root/'bookings'/(day.isoformat()+'.json')):
+        if not exists(path) and not booking_history.satisfies(root,day,start,haos.interval_for(day,planned)[1],planned.get('candidate_seats',(planned['ids']['seat_id'],))):
             return planned,opening,path
     return None
 
@@ -217,7 +217,7 @@ class Coordinator:
                 except ValueError:self.results[a['id']]='invalid_configuration';continue
                 valid.append((a,cfg,root))
                 for r in booking_history.read(root,since=now.date().isoformat()):
-                    if not exists(root/'cancellations'/(r['date']+'.json')):occupied.append((a['id'],(r['date'],r['start'],r['end'],{r['seat_id']})))
+                    if r['state']=='confirmed' and not booking_history.cancelled(root,r):occupied.append((a['id'],(r['date'],r['start'],r['end'],{r['seat_id']})))
             # All due higher-priority requests are reserved locally before lower-priority dispatch.
             # If no non-conflicting seat, wait within the existing opening window; do not consume claim.
             waiting_recovery=set();plans={};primary_claims=[]
@@ -307,7 +307,7 @@ class Coordinator:
                     if any(m['kind']!='confirmation' and (m['day'],m['start'],m['end']) in intervals for m in self.store.unresolved(None)):continue
                 if cfg['mode']=='schedule' and cfg['auto_checkin'] and mono-self.last_check.get(ident,-1000)>=30:
                     self.last_check[ident]=mono
-                    due=any(libraries.location(r,catalogue) is not None and checkin.eligibility(r,now)=='awaiting_presence' and checkin.stored_state(root,r) is None and not exists(root/'cancellations'/(r['date']+'.json')) for r in booking_history.read(root,since=now.date().isoformat()))
+                    due=any(libraries.location(r,catalogue) is not None and checkin.eligibility(r,now)=='awaiting_presence' and checkin.stored_state(root,r) is None and not booking_history.cancelled(root,r) for r in booking_history.read(root,since=now.date().isoformat()))
                     if due:self.launch(ident,'checkin',cfg,now);continue
                 # Explicit diagnostic mode runs once per startup, without final confirmation.
                 if cfg['mode']=='diagnostic' and ident not in self.diagnostics:

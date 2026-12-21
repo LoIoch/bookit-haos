@@ -28,7 +28,10 @@ def guard(root, opening):
 
 
 def blocked(root, opening, cfg):
-    return exists(guard(root, opening)) or exists(root/'bookings'/(target(opening,cfg).isoformat()+'.json'))
+    if exists(guard(root,opening)):return True
+    import configuration,booking_history
+    day=target(opening,cfg);start,end=configuration.interval_for(day,cfg)
+    return booking_history.satisfies(root,day,start,end,cfg.get('candidate_seats',(cfg['ids']['seat_id'],)))
 
 
 def active_opening(now, cfg, root=None):

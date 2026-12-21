@@ -33,11 +33,11 @@ class ManualAndDiscovery(unittest.TestCase):
         cfg=haos.options(dict(mode='schedule',username='u',password='p',saturday=True));m=manual_test.configuration(cfg,manual_test.parse(self.form(),self.now))
         self.assertEqual(haos.target_for(self.now,m),date(2026,12,9));self.assertEqual(haos.interval_for(date(2026,12,9),m),(time(10),time(10,30)))
         self.assertEqual(cfg['ids']['seat_id'],159820);self.assertEqual(haos.target_for(self.now,cfg),date(2026,12,12));self.assertEqual(cfg['days'],{6})
-    def test_guard_shared(self):
+    def test_manual_new_intent_not_blocked_by_history(self):
         cfg=manual_test.configuration(haos.options({'username':'u','password':'p'}),manual_test.parse(self.form(),self.now));events=[]
-        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient') as client:
+        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient') as client,patch.object(haos,'prepare_login',return_value=(None,None)),patch.object(haos,'is_signed_in',return_value=False):
             root=Path(d);(root/'bookings').mkdir();(root/'bookings'/'2026-12-09.json').write_text('{}');haos.perform(cfg,root,events,self.now,True)
-            client.assert_not_called();self.assertEqual(events[0]['result'],'duplicate_guard')
+            client.assert_called_once();self.assertEqual((root/'bookings'/'2026-12-09.json').read_text(),'{}')
     def test_dashboard_form_and_csrf(self):
         with tempfile.TemporaryDirectory() as d:
             cfg=haos.options({'username':'u','password':'p'});status=haos.public_status(cfg,Path(d));html=report_web.dashboard(Path(d),status,'test-token').decode()

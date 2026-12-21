@@ -96,47 +96,59 @@ class Listener(mail_import.Listener):
 
 def normalized(s):return ' '.join(s.casefold().replace('–','-').split())
 
+def exact_candidates(root,msg,catalogue,resolve=None,labels=None):
+    labels={} if labels is None else labels
+    candidates=[];unknown=False;intervals=[]
+    history=booking_history.read(root,day=msg['day'])
+    if msg['day'] in booking_history.invalid_guards(root,history):unknown=True
+    for row in history:
+        if (row['date'],row['start'],row['end'])!=(msg['day'],msg['start'],msg['end']):continue
+        intervals.append(row)
+        site=libraries.location(row,catalogue)
+        if site is None:unknown=True;continue
+        if normalized(site['name'])!=normalized(msg['library']):continue
+        lid=row.get('lid') or (878 if row['seat_id'] in mail_import.KNOWN else None)
+        k=(row['seat_id'],lid)
+        if k not in labels:labels[k]=(resolve or public_label)(*k)
+        label=labels[k]
+        if label is None:unknown=True
+        elif label==msg['label']:candidates.append(row)
+    if msg['kind']=='confirmation':
+        # Known codes distinguish successive versions. Never transfer an old code
+        # to a new version, and never guess between several code-less attempts.
+        known=[r for r in candidates if r['checkin_code']==msg['code']]
+        if known:candidates=known
+        else:candidates=[r for r in candidates if not r['checkin_code']]
+    return candidates,unknown,intervals
+
 def match_account(store,msg,resolve=None,today=None):
-    """Only a unique exact reservation may receive an unassigned message."""
+    """Only a unique exact reservation version may receive an anonymous message."""
     today=today or datetime.now(mail_import.TZ).date().isoformat()
     catalogue=store.catalogue();matches=[];unknown=False;labels={}
     for a in store.list():
-        ident=a['id'];root=store.root_for(ident);history=booking_history.read(root)
-        if msg['day'] in booking_history.invalid_guards(root,history):unknown=True
-        for row in history:
-            if (row['date'],row['start'],row['end'])!=(msg['day'],msg['start'],msg['end']):continue
-            site=libraries.location(row,catalogue)
-            if site is None:unknown=True;continue
-            if normalized(site['name'])!=normalized(msg['library']):continue
-            lid=row.get('lid') or (878 if row['seat_id'] in mail_import.KNOWN else None)
-            key=(row['seat_id'],lid)
-            if key not in labels:labels[key]=(resolve or public_label)(*key)
-            label=labels[key]
-            if label is None:unknown=True
-            elif label==msg['label']:matches.append(ident)
+        ident=a['id'];root=store.root_for(ident)
+        rows,uncertain,_=exact_candidates(root,msg,catalogue,resolve,labels)
+        unknown=unknown or uncertain
+        matches.extend([ident]*len(rows))
     if len(matches)>1:return None,'review'
     if len(matches)==1 and not unknown:return matches[0],'pending'
     return None,'review' if msg['day']<today else 'pending'
 
 def reconcile(root,msg,resolve=None,catalogue=None):
-    # Never infer a different seat/account or erase a submission guard.
-    candidates=[r for r in booking_history.read(root) if r['date']==msg['day'] and r['start']==msg['start'] and r['end']==msg['end']]
-    if len(candidates)!=1:return 'review' if msg['day']<datetime.now(mail_import.TZ).date().isoformat() else 'pending'
-    row=candidates[0];site=libraries.location(row,catalogue or libraries.DEFAULT)
-    if site is None or normalized(site['name'])!=normalized(msg.get('library','')):return 'review'
-    lid=row.get('lid') or (878 if row['seat_id'] in mail_import.KNOWN else None)
-    label=resolve(row['seat_id']) if resolve is not None else public_label(row['seat_id'],lid)
-    if label!=msg['label']:return 'pending' if label is None else 'review'
-    day=msg['day'];cancel=root/'cancellations'/(day+'.json')
+    resolver=(lambda seat,lid:resolve(seat)) if resolve is not None else None
+    candidates,unknown,intervals=exact_candidates(root,msg,catalogue or libraries.DEFAULT,resolver)
+    if len(candidates)>1:return 'review'
+    if unknown:return 'pending'
+    if not candidates:return 'review' if intervals or msg['day']<datetime.now(mail_import.TZ).date().isoformat() else 'pending'
+    row=candidates[0];cancel=booking_history.cancellation_path(root,row)
     if msg['kind']!='confirmation':
         atomic(cancel,json.dumps({'state':'cancelled_mail','kind':msg['kind']}).encode());return 'applied'
-    if exists(cancel):return 'review' # order may be ambiguous; don't resurrect
-    path=root/'checkin_codes'/(day+'.txt');old=booking_history.read_code(root,day)
+    if exists(cancel):return 'review' # Never resurrect a cancelled reservation.
+    path=booking_history.code_path(root,row);old=row['checkin_code']
     if old and old!=msg['code']:return 'review'
     if not old and not atomic(path,msg['code'].encode(),exclusive=True):return 'review'
     if row['state']=='submitted_or_unknown':
-        # The exact trusted confirmation resolves the uncertainty, not another POST.
-        guard=root/'bookings'/(day+'.json');r=json.loads(guard.read_text());r['state']='confirmed';atomic(guard,json.dumps(r).encode())
+        record=booking_history.booking_path(root,row);r=json.loads(record.read_text());r['state']='confirmed';atomic(record,json.dumps(r).encode())
     return 'applied'
 
 # New location resolver: match the actual official seat page and exact location ID.

@@ -1,3 +1,11 @@
+# 1.0.0-beta.20
+
+- Supprime le verrou global par date pour les demandes immédiates, le planning et la surveillance ; retire le délai d'une minute entre demandes terminées.
+- Enregistre chaque soumission séparément et conserve les fichiers historiques, codes, annulations et résultats de check-in ; les anciennes données restent lisibles.
+- Rapprochement mail par réservation individuelle, sans attribution arbitraire si plusieurs enregistrements correspondent.
+- Le coordinateur planifie les opérations et conserve leur état ; les refus du serveur restent terminaux et la même soumission incertaine n'est pas rejouée automatiquement.
+- 300 tests hors ligne réussis ; validation réelle HAOS à poursuivre.
+
 # 1.0.0-beta.19
 
 - Rattrapage Gmail optionnel : lecture de la boîte centralisée en IMAP TLS, dossier sélectionné en lecture seule et `BODY.PEEK[]`, curseur durable UID/UIDVALIDITY, déduplication avec les événements Home Assistant. Récupération des messages des sept derniers jours concernant aujourd'hui ou plus tard. Configurer dans Réglages, sans modifier l'intégration HA actuelle.

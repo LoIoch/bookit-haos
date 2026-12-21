@@ -26,12 +26,12 @@ class Reliability(TestCase):
             self.assertTrue(persistence.claim(scheduling.guard(root,self.now)))
             self.assertIsNone(scheduling.active_opening(self.now,cfg,root))
 
-    def test_booking_guard_blocks_before_recurring_claim(self):
+    def test_unreadable_history_does_not_block_recurring_claim(self):
         with TemporaryDirectory() as d:
             root=Path(d);cfg=self.config()
             guard=root/'bookings'/'2026-12-13.json'
             persistence.claim(guard,b'broken data')
-            self.assertIsNone(scheduling.active_opening(self.now,cfg,root))
+            self.assertEqual(scheduling.active_opening(self.now,cfg,root),self.now)
             self.assertFalse(scheduling.guard(root,self.now).exists())
 
     def test_atomic_claim_concurrent_and_private(self):
@@ -55,17 +55,21 @@ class Reliability(TestCase):
             with patch('persistence.sync_directory',side_effect=OSError('synthetic')):
                 with self.assertRaises(OSError):reservation.submit_once(session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root)
             self.assertTrue((root/(day.isoformat()+'.json')).exists());session.request.assert_not_called()
+            session.request.return_value.status_code=200
+            session.request.return_value.json.return_value='<div class="s-lc-eq-success-title">OK</div>'
             reservation.submit_once(session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root)
-            session.request.assert_not_called()
+            session.request.assert_called_once()
+            self.assertEqual(len(list(root.glob('*.json'))),2)
 
-    def test_lost_checkout_response_remains_unknown_after_restart(self):
+    def test_new_intent_after_lost_response_keeps_both_records(self):
         with TemporaryDirectory() as d:
             root=Path(d);session=Mock();session.request.side_effect=requests.Timeout();events=[]
             app.configure_seat(dict(seat_id=159820,eid=10407,gid=2839,lid=878))
             day=self.now.date();start=self.now.replace(tzinfo=None);end=start.replace(hour=22)
             payload=[('returnUrl','/seat/159820'),('logoutUrl','logout'),('session','1')]
             for _ in range(2):reservation.submit_once(session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root)
-            session.request.assert_called_once()
+            self.assertEqual(session.request.call_count,2)
+            self.assertEqual(len(list(root.glob('*.json'))),2)
             self.assertEqual(json.loads((root/(day.isoformat()+'.json')).read_text())['state'],'submitted_or_unknown')
 
     def test_corrupt_code_does_not_hide_booking(self):
@@ -158,4 +162,4 @@ class Reliability(TestCase):
         with TemporaryDirectory() as d:
             root=Path(d);path=root/'bookings'/'2026-12-13.json';persistence.claim(path,b'broken')
             html=report_web.dashboard(root,{'mode':'idle','now':self.now.isoformat()}).decode()
-            self.assertIn('Verrou illisible',html);self.assertIn('13/12/2026',html);self.assertTrue(path.exists())
+            self.assertIn('Historique illisible',html);self.assertIn('13/12/2026',html);self.assertTrue(path.exists())

@@ -1,4 +1,4 @@
-# Bookit Auto ULiège — 1.0.0-beta.19
+# Bookit Auto ULiège — 1.0.0-beta.20
 
 Application multi-compte expérimentale. Le planning importé est en pause à la première migration. Utiliser **Ouvrir l’interface web** pour gérer les comptes, horaires, préférences, e-mails et paramètres de présence. Le check-in automatique propose GPS ou coordonnées fixes (CHU), à utiliser uniquement en présence effective. Les actions de check-out et annulation s’effectuent sur le portail officiel. Pour la procédure complète et les limites, voir les fichiers README.md, MIGRATION.md, VALIDATION.md à la racine du dépôt.
 
@@ -6,6 +6,10 @@ Le calendrier central permet les ajustements de planning, l’affichage du code 
 
 Le calendrier offre une surveillance ponctuelle d’un créneau à début flexible, avec réservation automatique explicite et arrêt borné.
 
+
+### Réservations indépendantes (beta.20)
+
+Le verrou de date et le délai local d’une minute entre deux demandes terminées sont supprimés. Les anciennes réservations, codes et annulations sont conservés séparément. Une nouvelle demande ne remplace pas l’ancienne. Le coordinateur planifie une seule opération par compte à la fois et le serveur conserve ses limites. Une soumission incertaine de la même opération n’est pas automatiquement rejouée.
 
 ### Rattrapage Gmail et diagnostic (beta.19)
 

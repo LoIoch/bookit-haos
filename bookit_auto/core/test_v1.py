@@ -19,8 +19,8 @@ DAY='2026-12-14'
 def raw(user='test',seat=159820,**kw):
     return {**accounts.DEFAULT,'username':user,'password':'dummy-private-password','seat_url':str(seat),'mode':'schedule','monday':True,'consent_reviewed':True,**kw}
 
-def guard(root,day=DAY,state='submitted_or_unknown',seat=159820,lid=878,start='08:00',end='22:00'):
-    atomic(root/'bookings'/(day+'.json'),json.dumps(dict(date=day,state=state,seat_id=seat,lid=lid,start=start,end=end)).encode())
+def guard(root,day=DAY,state='submitted_or_unknown',seat=159820,lid=878,start='08:00',end='22:00',operation_id=None):
+    atomic(root/'bookings'/(day+'.json'),json.dumps(dict(date=day,state=state,seat_id=seat,lid=lid,start=start,end=end,operation_id=operation_id)).encode())
 
 def payload(**kw):return dict(kind='confirmation',day=DAY,start='08:00',end='22:00',label='ROUGE-059',code='TEST1',library='Santé - CHU',**kw)
 

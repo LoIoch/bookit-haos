@@ -297,7 +297,7 @@ def dashboard(root,status,csrf=None,notice=None):
         for p in plans:parts.append('<tr><td>'+safe(date_label(p['target']))+'</td><td>'+safe(p['start']+' – '+p['end'])+'</td><td>'+safe(date_label(p['opening']))+'</td><td>'+safe(' → '.join(map(str,p.get('seats',[]))))+'</td><td>'+safe(p.get('kind',''))+'</td></tr>')
         parts.append('</tbody></table></div>')
     else:parts.append('<p>Aucune date à venir en mode actuel.</p>')
-    parts.append('</section><section class="card"><h2>Programmations ponctuelles</h2><p class="sub">Modifier scheduled_jobs dans la configuration HAOS, puis redémarrer. Les heures sont belges. Les dates déjà soumises sont protégées par le verrou commun.</p>')
+    parts.append('</section><section class="card"><h2>Programmations ponctuelles</h2><p class="sub">Modifier scheduled_jobs dans la configuration HAOS, puis redémarrer. Les heures sont belges. Les demandes déjà exécutées restent dans leur historique.</p>')
     for j in status.get('jobs',[]):
         parts.append(line(date_label(j['at'])+' → '+date_label(j['date'])+' · '+j['start']+' – '+j['end']+' · '+ ' → '.join(map(str,j['seats'])),j['state']))
     if not status.get('jobs'):parts.append('<p>Aucune programmation ponctuelle.</p>')
@@ -316,7 +316,7 @@ def dashboard(root,status,csrf=None,notice=None):
     parts.append('<h3>Import des codes par e-mail</h3>'+line('IMAP Home Assistant',mail_connections.get(status.get('mail_connection'),'Désactivé'))+line('Dernier résultat',mail_results.get(status.get('mail_result'),'—'))+line('Dernier traitement',date_label(status.get('mail_last_at')))+line('Événements IMAP reçus',status.get('mail_received',0))+line('Imports en attente (mémoire)',status.get('mail_pending',0))+line('Motif du rejet',mail_reasons.get(status.get('mail_reason'),'—'))+line('Codes importés depuis le démarrage',status.get('mail_count',0)))
     invalid=booking_history.invalid_guards(root,history)
     if invalid:
-        parts.append('<p role="alert">'+tag('Verrou illisible — aucune relance automatique','warn')+'</p><p class="sub">Dates à vérifier sur Bookit : '+safe(', '.join(date_label(d) for d in invalid))+'</p>')
+        parts.append('<p role="alert">'+tag('Historique illisible','warn')+'</p><p class="sub">Dates à vérifier sur Bookit : '+safe(', '.join(date_label(d) for d in invalid))+'</p>')
     if not history:parts.append('<p>Aucune réservation enregistrée.</p>')
     future=sorted((r for r in history if r['date']>=today),key=lambda r:r['date'])
     past=[r for r in history if r['date']<today]
@@ -335,7 +335,7 @@ def dashboard(root,status,csrf=None,notice=None):
                 a,b=checkin.window(r);parts.append(line('Fenêtre de check-in',a.strftime('%d/%m %H:%M')+' – '+b.strftime('%d/%m %H:%M')))
             except (ValueError,KeyError,TypeError):pass
         if csrf and r['state']=='confirmed':
-            parts.append('<form method="post" action="checkin-code"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><input type="hidden" name="date" value="'+safe(r['date'])+'"><label>Code de check-in<input name="code" maxlength="32" autocomplete="off" value="'+safe(r['checkin_code'])+'"></label><button class="btn">Enregistrer</button> <a class="btn" href="https://bookit.lib.uliege.be/r/checkin" target="_blank" rel="noopener noreferrer">Check-in sur place</a></form>')
+            parts.append('<form method="post" action="checkin-code"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><input type="hidden" name="date" value="'+safe(r['date'])+'"><input type="hidden" name="booking_id" value="'+safe(booking_history.key(r))+'"><label>Code de check-in<input name="code" maxlength="32" autocomplete="off" value="'+safe(r['checkin_code'])+'"></label><button class="btn">Enregistrer</button> <a class="btn" href="https://bookit.lib.uliege.be/r/checkin" target="_blank" rel="noopener noreferrer">Check-in sur place</a></form>')
             parts.append('<form method="post" action="checkin-sim"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><input type="hidden" name="date" value="'+safe(r['date'])+'"><button class="btn">Simuler au début du créneau (hors ligne)</button></form><p class="sub">La simulation ne contacte pas Bookit et ne confirme pas ta présence.</p>')
         parts.append('</article>')
     if past_open:parts.append('</details>')
@@ -343,7 +343,7 @@ def dashboard(root,status,csrf=None,notice=None):
     if csrf and status.get('manual_enabled'):
         day=today;max_day=(current.date()+timedelta(days=4)).isoformat()
         seat='https://bookit.lib.uliege.be/seat/'+str(status.get('seat_id',''))
-        parts.append('<section class="card" id="manual"><h2>Test manuel immédiat</h2><p class="sub">Indépendant du planning. Vérifie que le créneau est libre et autorisé. N’effectue une réservation réelle que pour un créneau dont tu as besoin. Le verrou de date est partagé avec le planning ; choisir une autre date que celle réservée automatiquement.</p>')
+        parts.append('<section class="card" id="manual"><h2>Test manuel immédiat</h2><p class="sub">Indépendant du planning. Vérifie que le créneau est libre et autorisé. N’effectue une réservation réelle que pour un créneau dont tu as besoin. Une nouvelle demande ne supprime pas une réservation existante.</p>')
         if status.get('busy'):parts.append('<p>'+tag('Une opération est en cours','warn')+'</p>')
         else:
             parts.append('<form method="post" action="manual"><input type="hidden" name="csrf" value="'+safe(csrf)+'"><label>Lien de la place<input name="seat" required value="'+safe(seat)+'"></label><div class="grid"><label>Date<input type="date" name="date" required value="'+safe(day)+'" min="'+safe(day)+'" max="'+safe(max_day)+'"></label><label>Début<input type="time" name="start" required></label><label>Fin<input type="time" name="end" required></label></div><p><label>Pour une réservation réelle, saisir RESERVER<input name="confirm" autocomplete="off" placeholder="RESERVER"></label></p><button class="btn" name="action" value="diagnostic">Diagnostic sans confirmation</button><button class="btn danger" name="action" value="real">Réserver réellement</button></form>')

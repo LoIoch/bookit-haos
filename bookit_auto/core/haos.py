@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.19'
+VERSION = '1.0.0-beta.20'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -223,8 +223,6 @@ def perform(cfg,root,events,now,live=False,opening=None):
     day=target_for(opening or now,cfg)
     if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
         events.append({'test':'booking','result':'recovery_deadline_passed'});return
-    if live and exists(root/'bookings'/(day.isoformat()+'.json')):
-        events.append({'test':'booking_confirmation','result':'duplicate_guard'});return
     app.select_seat(cfg['ids']['seat_id'])
     cache=Cache(root,cfg)
     c=diag.MemoryClient()
@@ -285,7 +283,7 @@ def perform(cfg,root,events,now,live=False,opening=None):
             # Never persist Bookit cart or LibAuth transaction cookies. Final confirmation is never replayed.
             if live:
                 with scheduling.phase(events,'checkout'):
-                    reservation.submit_once(c.session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root/'bookings')
+                    reservation.submit_once(c.session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root/'bookings',operation_id=cfg.get('operation_id'))
             cache_save(cache,c.session.cookies,events,'bookit_sso')
         except app.ProtocolError as e:
             allowed={'sso_not_reused','consent_declined','auth_page','http_error','saml_form','redirect_limit','post_redirect','unknown_host','final_forbidden','post_forbidden','server_retry_after'}
@@ -350,7 +348,8 @@ class PersistentEvents(list):
 
 def cycle_outcome(events,root,day,expected_seats=None):
     if any(e.get('test')=='booking_result' and e.get('result')=='confirmed' for e in events):return 'confirmed'
-    if exists(root/'bookings'/(day.isoformat()+'.json')) or any(e.get('test')=='booking_confirmation' and e.get('result')=='sending_once' for e in events):return 'submission_unknown'
+    if any(e.get('test')=='booking_result' and e.get('result')=='refused' for e in events):return 'refused'
+    if any(e.get('test')=='booking_confirmation' and e.get('result')=='sending_once' for e in events):return 'submission_unknown'
     terminal=next((e for e in reversed(events) if e.get('test') in ('bookit_stop','auth_stop','network','local_error','booking_confirmation','booking')), {})
     if terminal.get('test')=='local_error':
         # A cleanup exception must not turn a known refusal into a retryable result.
@@ -476,8 +475,6 @@ def serve(root):
             upcoming=scheduling.upcoming(now,cfg,root,limit=1)+[j['at'] for j in job_plan.upcoming(now,cfg,root)]
             if upcoming and min(t.timestamp() for t in upcoming)-now.timestamp()<600:return 'schedule_near'
         if not gate.acquire(False):return 'busy'
-        if request['live'] and exists(root/'bookings'/(request['day'].isoformat()+'.json')):
-            gate.release();return 'duplicate_guard'
         def worker():
             try:run_once(manual_test.configuration(cfg,request),root,datetime.now(TZ),request['live'])
             except OSError:print('Test manuel : erreur de stockage',flush=True)

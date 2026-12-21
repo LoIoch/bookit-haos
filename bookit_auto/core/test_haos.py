@@ -52,11 +52,11 @@ class HAOSTest(unittest.TestCase):
             else:submit.assert_not_called()
     def test_dry_run_never_submits(self):self.fake_run(False)
     def test_live_submits_once(self):self.fake_run(True)
-    def test_existing_guard_before_login(self):
-        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient') as c:
+    def test_existing_history_does_not_prevent_login(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(haos.diag,'MemoryClient') as c,patch.object(haos,'prepare_login',return_value=(None,None)),patch.object(haos,'is_signed_in',return_value=False):
             p=Path(d)/'bookings';p.mkdir();(p/'2026-12-11.json').write_text('{}');events=[]
             haos.perform(self.cfg(),Path(d),events,datetime(2026,12,8,21,tzinfo=haos.TZ),True)
-            c.assert_not_called();self.assertEqual(events[0]['result'],'duplicate_guard')
+            c.assert_called_once();self.assertEqual((p/'2026-12-11.json').read_text(),'{}')
     def test_day_switches_and_weekend_profiles(self):
         from datetime import date
         cfg=self.cfg(friday=True,saturday=True,sunday=False,saturday_start='10:00',saturday_end='17:00')

@@ -61,11 +61,11 @@ class WatchTests(unittest.TestCase):
         self.c.stop_watch('owner',DAY,NOW);self.pool.calls[0][1].set_result(self.result(row));self.clock_tick(NOW+timedelta(seconds=5),1005)
         self.assertEqual(len(self.pool.calls),1);self.assertEqual(watch_v1.read(self.root)['reason'],'cancelled')
         self.assertFalse((self.root/'attempts'/'instant.lock').exists())
-    def test_guard_after_scan_ends_watch(self):
+    def test_old_submission_after_scan_allows_new_watch_booking(self):
         self.start();self.clock_tick(NOW,1000);row=watch_v1.read(self.root)
         guard(self.root,day=DAY)
         self.pool.calls[0][1].set_result(self.result(row));self.clock_tick(NOW+timedelta(seconds=1),1001)
-        self.assertEqual(watch_v1.read(self.root)['reason'],'submission_unknown');self.assertEqual(len(self.pool.calls),1)
+        self.assertEqual(watch_v1.read(self.root)['reason'],'found');self.assertEqual(watch_v1.read(self.root)['state'],'booking');self.assertEqual(len(self.pool.calls),2)
     def test_validation_duplicate_and_invalid_date(self):
         for kw in [{'latest':'12:00'},{'earliest':'11:00'},{'latest':'06:00'},{'day':'2026-12-21'},{'seats':'159820,159820'}]:
             with self.assertRaises(ValueError):self.start(**kw)

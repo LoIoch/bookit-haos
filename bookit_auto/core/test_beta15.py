@@ -88,13 +88,13 @@ class WatchManagementTests(unittest.TestCase):
         j=recovery.read(self.root/'attempts'/'instant.lock')
         self.assertEqual(j['state'],'finished');self.assertEqual(j['reason'],'cancelled')
         self.assertTrue((self.root/'attempts'/'instant.lock').exists())
-    def test_restart_rejected_by_existing_booking_guard(self):
+    def test_restart_allowed_with_existing_booking_history(self):
         row=self.old_stopped();guard(self.root,day=DAY,state='confirmed',seat=159821)
-        self.assertNotIn('Modifier et réactiver',self.render())
+        self.assertIn('Modifier et réactiver',self.render())
         self.assertIn('Supprimer la surveillance',self.render())
-        with self.assertRaisesRegex(ValueError,'instant_guard'):
-            self.c.restart_watch('owner',DAY,'09:00','13:00','22:00','159821','08:00',row['id'],NOW)
-        self.assertEqual(watch_v1.read(self.root),row)
+        self.c.restart_watch('owner',DAY,'09:00','13:00','22:00','159821','08:00',row['id'],NOW)
+        self.assertNotEqual(watch_v1.read(self.root),row)
+        self.assertTrue((self.root/'bookings'/(DAY+'.json')).exists())
     def test_http_restart_delete_and_redirect_to_same_date(self):
         row=self.old_stopped()
         server=ThreadingHTTPServer(('127.0.0.1',0),dashboard_v1.handler(self.store,self.c,'127.0.0.1'))

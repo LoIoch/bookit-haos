@@ -9,7 +9,6 @@ def opening_for(day,cfg):
 
 def editable(day,cfg,root,now):
     if cfg is None or day<now.date():return False
-    if exists(root/'bookings'/(day.isoformat()+'.json')):return False
     opening=opening_for(day,cfg)
     return opening is not None and opening.timestamp()-now.timestamp()>scheduling.PREP_SECONDS and not scheduling.blocked(root,opening,cfg)
 

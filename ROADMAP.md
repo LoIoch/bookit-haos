@@ -1,10 +1,12 @@
 # Bookit Auto — feuille de route
 
-Mise à jour : 21 décembre 2026 · base logicielle : 1.0.0-beta.19.
+Mise à jour : 21 décembre 2026 · base logicielle : 1.0.0-beta.20.
 
-Le calendrier reste le point d'entrée unique. Les réservations doivent correspondre à un besoin réel du titulaire, avec son accord. Bookit reste seul décisionnaire des disponibilités, quotas, délais et confirmations. Aucune soumission incertaine ne doit être rejouée tant que son état n'est pas réconcilié. Toute présence déclarée doit être effective.
+Le calendrier reste le point d'entrée unique. Les réservations doivent correspondre à un besoin réel du titulaire, avec son accord. Bookit reste seul décisionnaire des disponibilités, quotas, délais et confirmations. Une soumission incertaine ne doit pas être rejouée automatiquement par sa propre opération ; une nouvelle demande explicite reste possible, indépendamment de la date. Toute présence déclarée doit être effective.
 
-## État actuel (beta.19)
+## État actuel (beta.20)
+
+- Beta.20 : suppression du verrou de date et du délai local d'une minute entre demandes terminées. Identité locale indépendante pour chaque soumission, historique et codes existants préservés ; rapprochement mail par version, en cas d'ambiguïté aucune attribution arbitraire. Le coordinateur arbitre les conflits prévisibles avant lancement et journalise chaque intention pour ne pas la répéter à chaque tick. Les nouvelles demandes peuvent entrer sur une date déjà réservée ou incertaine, sans annulation implicite. La confirmation finale et les limites restent du ressort de Bookit. Le moteur d'annulation/check-out et l'identité officielle restent à faire.
 
 - Multi-comptes, démarrage à la seconde, quatre travailleurs maximum, priorité et protection locale des places principales distinctes ; favoris de secours testés dans l'ordre. Préparation de la place principale et de l'authentification avant l'ouverture.
 - Reprises bornées en préparation (2 et 4 s), puis cycles complets persistants (+30 et +60 s, fenêtre de décision de 5 min), nouvelles grilles ; distinction occupée / en attente / non vérifiée / anomalie. Un panier précédent peut expliquer une occupation, sans que cela prouve sa détention. Pas de rejeu d'une confirmation incertaine ni de dépassement des limites du serveur.
@@ -40,7 +42,7 @@ Le calendrier reste le point d'entrée unique. Les réservations doivent corresp
 ## P0 — Ajustement de la place par date dans le calendrier
 
 - Ajouter un champ compact « Place(s) pour ce jour », prérempli par les favoris du compte, avec ordre de préférence, IDs/liens, sélection des groupes/plans lorsque disponibles. Afficher la place principale du jour sur la journée sélectionnée ; bouton « Rétablir les favoris habituels ». Aucun changement de la semaine habituelle, des autres dates ou des autres comptes.
-- Appliquer l'exception de date aux réservations récurrentes et aux reprises, même après redémarrage ; utiliser la liste explicitement choisie pour la réservation immédiate et la surveillance. Valider les conflits locaux de place principale et de créneaux entre comptes, ainsi que l'ordre de secours. Conserver les horaires saisis. Ne pas modifier une opération en cours ni un verrou réel existant.
+- Appliquer l'exception de date aux réservations récurrentes et aux reprises, même après redémarrage ; utiliser la liste explicitement choisie pour la réservation immédiate et la surveillance. Valider les conflits locaux de place principale et de créneaux entre comptes, ainsi que l'ordre de secours. Conserver les horaires saisis. Ne pas modifier une opération en cours ni une réservation réelle existante.
 - Distinguer clairement ce réglage d'une intention future du bouton « Modifier la réservation » sur une réservation déjà confirmée (étape suivante). Cette exception locale ne nécessite pas les nouvelles captures réseau.
 
 ## P0 — Modèle de réservation et annulation/check-out réels
@@ -48,7 +50,7 @@ Le calendrier reste le point d'entrée unique. Les réservations doivent corresp
 ### 3. Identité durable et cycle de vie
 
 - Journal transactionnel SQLite (ou stockage hybride transitoire) autorisant plusieurs opérations/réservations successives par compte et par date : ID local, ID officiel vérifié, place/lid, début/fin, version, statut, code par réservation, référence d'action et horodatages. Historique append-only des transitions ; migrer les anciens verrous/codes/intention sans les perdre ni rejouer quoi que ce soit. Sauvegarde et tests de migration, redémarrage, idempotence, accès concurrent, état incertain.
-- États explicites : intention locale, en préparation, soumise/incertaine, confirmée, check-in dû/confirmé, check-out demandé/confirmé ou incertain, annulation demandée/confirmée ou incertaine, annulation automatique pour absence. Ne pas libérer un verrou ou relancer automatiquement faute de réponse. Le titulaire confirme le 21 décembre qu'il n'existe pas de page de consultation ou de modification des réservations : le modèle ne doit pas dépendre d'une telle page. Se fonder sur le journal local, les réponses de confirmation, les mails et les pages officielles accessibles via les liens d'action. Les réservations réalisées manuellement sans preuve suffisante restent à réconcilier explicitement.
+- États explicites : intention locale, en préparation, soumise/incertaine, confirmée, check-in dû/confirmé, check-out demandé/confirmé ou incertain, annulation demandée/confirmée ou incertaine, annulation automatique pour absence. Ne pas transformer un résultat inconnu en succès ni rejouer automatiquement la soumission de la même opération faute de réponse. Le titulaire confirme le 21 décembre qu'il n'existe pas de page de consultation ou de modification des réservations : le modèle ne doit pas dépendre d'une telle page. Se fonder sur le journal local, les réponses de confirmation, les mails et les pages officielles accessibles via les liens d'action. Les réservations réalisées manuellement sans preuve suffisante restent à réconcilier explicitement.
 - Les exemples de mails étudiés en décembre contiennent le code, un lien d'annulation et un ICS ; la capture existante de `POST /r/checkout` n'établit pas à elle seule le succès métier. Le titulaire indique que des liens directs d'annulation/check-out peuvent fonctionner sans connexion : à vérifier, pas une hypothèse garantie. Protéger ces liens comme des secrets porteurs, valider leur domaine, URL, association à la réservation et consentement ; ne pas exposer les liens exploitables dans des journaux, un dépôt ou des rapports. Le check-out de présence est distinct du POST de confirmation de réservation appelé `checkout`.
 
 ### 3 bis. Corrélation par identifiant officiel dès la confirmation (prioritaire)
@@ -122,3 +124,4 @@ Le moteur saute déjà la mise à jour du panier si la durée obtenue est exacte
 6. Autres travaux UX, notification, catalogue et performance selon les besoins.
 
 Ce document planifie les travaux : aucune nouvelle fonctionnalité n'est réputée implémentée du seul fait de figurer ici. Les versions et changements réellement livrés sont recensés dans [CHANGELOG.md](CHANGELOG.md).
+

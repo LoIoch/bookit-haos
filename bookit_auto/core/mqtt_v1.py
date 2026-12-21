@@ -8,8 +8,8 @@ from persistence import exists
 
 def messages(a,root,now):
     ident=a['id'];base='bookit_auto/'+ident;device={'identifiers':['bookit_auto_'+ident],'name':'Bookit '+a['label'],'manufacturer':'Bookit Auto'}
-    rows=booking_history.read(root);today=now.date().isoformat();row=next((r for r in rows if r['date']==today),None)
-    cancelled=bool(row and exists(root/'cancellations'/(today+'.json')))
+    rows=booking_history.read(root);today=now.date().isoformat();row=booking_history.by_day(root,rows).get(today)
+    cancelled=bool(row and booking_history.cancelled(root,row))
     current=False;finished=False
     if row:
         try:current=checkin.local_time(row,'start')<=now<checkin.local_time(row,'end');finished=now>=checkin.local_time(row,'end')

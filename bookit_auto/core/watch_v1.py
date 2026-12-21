@@ -71,7 +71,6 @@ def validate_parameters(root,cfg,now,day,earliest,latest,end,seats,opening):
     first=datetime.combine(d,configuration.hm(opening),configuration.TZ)+INTERVAL
     if not start<=last<=stop-MIN_DURATION or max(now,first)>=recovery.instant_cutoff(last,stop):raise ValueError('watch_interval')
     wanted=seat_resolver.parse_seats(seats,cfg['candidate_seats'])
-    if exists(root/'bookings'/(d.isoformat()+'.json')):raise ValueError('instant_guard')
     return {'date':d.isoformat(),'earliest':earliest,'latest':latest,'end':end,'opening':opening,'seats':wanted}
 
 def create(root,cfg,now,day,earliest,latest,end,seats,opening=DEFAULT_OPENING):
@@ -121,7 +120,7 @@ def sync(root,cfg,now,active=False):
     j=linked(root,row)
     if j and j['watch_scan']>row['booking_scan']:
         row=write(root,{**row,'state':'booking','reason':'found','booking_scan':j['watch_scan'],'booking_rounds':min(MAX_BOOKING_ROUNDS,row['booking_rounds']+1)})
-    guard=recovery.submission_outcome(root,{'intent':{'date':row['date']}})
+    guard=recovery.submission_outcome(root,j) if j else None
     if guard:
         # Guard may initially be uncertain while a worker is still writing its confirmed result.
         if active and guard=='submission_unknown':return row
@@ -287,7 +286,6 @@ def accept(root,cfg,row,result,now):
     if reason=='server_refused':return finish(root,row,reason,now)
     if reason!='found':return row
     if not (cfg['consent'] and cfg['username'] and cfg['password']):return finish(root,row,'configuration_changed',now)
-    if recovery.submission_outcome(root,{'intent':{'date':row['date']}}):return sync(root,cfg,now)
     start=datetime.combine(date.fromisoformat(row['date']),configuration.hm(result['start']),configuration.TZ)
     earliest,latest,end=times(row)
     seat=result.get('seat')
@@ -298,7 +296,6 @@ def accept(root,cfg,row,result,now):
     try:
         recovery.queue_instant(cfg,root,now,row['date'],result['start'],row['end'],','.join(map(str,seats)),watch_id=row['id'],watch_scan=row['scans'])
     except ValueError as exc:
-        if str(exc) in ('recovery_near','instant_cooldown'):return defer(root,row,now,'booking_failed')
-        if str(exc)=='instant_guard':return sync(root,cfg,now)
+        if str(exc)=='recovery_near':return defer(root,row,now,'booking_failed')
         return finish(root,row,'storage_error',now)
     return sync(root,cfg,now)

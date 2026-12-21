@@ -43,12 +43,12 @@ class CleanupTest(unittest.TestCase):
     def test_in_memory_only(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'not-created';client=Client(path,load=False);client.save();client.session.close();self.assertFalse(path.exists())
-    def test_checkout_single_post_guard(self):
+    def test_checkout_independent_intents_each_submit_once(self):
         app.configure_seat(dict(seat_id=159820,eid=10407,gid=2839,lid=878));session=MagicMock();session.request.return_value.status_code=200;session.request.return_value.json.return_value='<div class="s-lc-eq-success-title">OK</div>'
         day=self.now.date();start=self.now.replace(tzinfo=None);end=start.replace(hour=18);data=[('returnUrl','/seat/159820'),('logoutUrl','logout'),('session','1')]
         with tempfile.TemporaryDirectory() as d:
-            events=[];reservation.submit_once(session,day,start,end,data,events,ask=lambda _: 'RESERVER',directory=Path(d));reservation.submit_once(session,day,start,end,data,events,ask=lambda _: 'RESERVER',directory=Path(d));session.request.assert_called_once()
-            self.assertTrue(any(e.get('result')=='confirmed' for e in events));self.assertEqual(events[-1]['result'],'duplicate_guard')
+            events=[];reservation.submit_once(session,day,start,end,data,events,ask=lambda _: 'RESERVER',directory=Path(d));reservation.submit_once(session,day,start,end,data,events,ask=lambda _: 'RESERVER',directory=Path(d));self.assertEqual(session.request.call_count,2)
+            self.assertTrue(any(e.get('result')=='confirmed' for e in events));self.assertEqual(events[-1]['result'],'confirmed');self.assertEqual(len(list(Path(d).glob('*.json'))),2)
     def test_report_type_and_secret_filter(self):
         r={'mode':'schedule','complete':True,'events':[{'test':'manual_test','real':True},{'test':'booking_result','result':'confirmed'}]}
         self.assertEqual(report_web.summarize(r)['execution'],'Test réel')
@@ -158,8 +158,8 @@ class BufferedProductionDiagnosticsTest(unittest.TestCase):
                     app.configure_seat(dict(seat_id=159821,eid=10407,gid=2839,lid=878))
                     session=MagicMock()
                     def checkout(*args,**kwargs):
-                        guard=root/'bookings'/'2026-12-19.json'
-                        self.assertEqual(json.loads(guard.read_text())['state'],'submitted_or_unknown')
+                        pending=[p for p in (root/'bookings').glob('*.json') if json.loads(p.read_text())['state']=='submitted_or_unknown']
+                        self.assertEqual(len(pending),1)
                         self.assertFalse(events.path.exists());redact.assert_not_called()
                         return SimpleNamespace(status_code=200,json=lambda:'<div class="s-lc-eq-success-title">OK</div>')
                     session.request.side_effect=checkout
@@ -170,7 +170,7 @@ class BufferedProductionDiagnosticsTest(unittest.TestCase):
                     self.assertEqual(json.loads((root/'bookings'/'2026-12-19.json').read_text())['state'],'confirmed')
                     self.assertFalse(events.path.exists());redact.assert_not_called()
                     reservation.submit_once(session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root/'bookings')
-                    session.request.assert_called_once()
+                    self.assertEqual(session.request.call_count,2)
                 finally:app.configure_seat(original)
                 events.finish();redact.assert_called_once()
                 saved=events.path.read_text();doc=json.loads(saved)

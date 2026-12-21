@@ -136,9 +136,13 @@ def response_evidence(r,key,include_body):
     if not isinstance(body,bytes):result['capture_limit']='body_unavailable';return result
     if len(body)>MAX_BODY:result['capture_limit']='body_over_budget';return result
     text=r.text
-    if 'json' in content_type:
+    if 'json' in content_type or path=='/ajax/equipment/checkout':
         try:data=r.json()
-        except ValueError:result['format']='invalid_json';return result
+        except ValueError:
+            if text.lstrip().startswith('<'):
+                result['format']='html';result['html']=html_shape(text,url,key)
+            else:result['format']='invalid_json'
+            return result
         result['format']='json';result['response_structure']=json_shape(data,key=key)
         if isinstance(data,str) and '<' in data and '>' in data:
             result['html']=html_shape(data,url,key)

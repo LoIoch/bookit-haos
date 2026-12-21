@@ -319,7 +319,8 @@ class PersistentEvents(list):
     def finish(self):
         started=clock.monotonic()
         self.finished_ms=round((started-self.started)*1000)
-        audit_budget=2*1024*1024
+        audit_budget=1700*1024
+        final_audit_budget=300*1024
         for index,build in self.deferred:
             timestamp={k:self[index][k] for k in ('elapsed_ms','at')}
             kind=self[index]['kind']
@@ -327,9 +328,11 @@ class PersistentEvents(list):
             except Exception:item={'kind':kind,'capture_limit':'metadata_unavailable'}
             if kind=='http_exchange':
                 size=len(json.dumps(item,ensure_ascii=False,indent=2).encode())
-                if size>audit_budget:
+                is_final=item.get('url',{}).get('path')=='/ajax/equipment/checkout'
+                if size>(final_audit_budget if is_final else audit_budget):
                     item={k:v for k,v in item.items() if k in ('kind','method','url','status','response_bytes')}
                     item['capture_limit']='report_budget'
+                elif is_final:final_audit_budget-=size
                 else:audit_budget-=size
             self[index]={**item,**timestamp}
         self.deferred.clear()

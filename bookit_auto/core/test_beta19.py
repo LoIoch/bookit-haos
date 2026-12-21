@@ -77,7 +77,7 @@ class Beta19(unittest.TestCase):
     def test_http_redaction_reference(self):
         key=http_audit.installation_key(self.root);r=requests.Response();r.status_code=200;r.url='https://bookit.lib.uliege.be/ajax/equipment/checkout'
         r.request=requests.Request('POST',r.url,data={'password':'sensitive-pass','session':'12345678'},headers={'Authorization':'Bearer secret-token'}).prepare()
-        r.headers['Content-Type']='application/json';r.headers['Set-Cookie']='unguessable-cookie'
+        r.headers['Content-Type']='text/javascript';r.headers['Set-Cookie']='unguessable-cookie'
         r._content=json.dumps('<div class="s-lc-eq-success-title">Private person</div><a href="https://bookit.lib.uliege.be/equipment/cancel?id=private-token-123">Annuler</a>').encode()
         evidence=http_audit.response_evidence(r,key,True);assert evidence['html']['confirmation_marker']
         _,fp=mail_sync.parse_mime(eml(),False,libraries.DEFAULT,key)

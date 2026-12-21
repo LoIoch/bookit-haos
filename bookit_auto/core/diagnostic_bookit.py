@@ -107,9 +107,10 @@ def attach_trace(session, events):
         return r
     session.hooks['response'].append(hook)
     original=session.request
-    budget=http_audit.MAX_RUN
+    budget=http_audit.MAX_RUN-http_audit.MAX_BODY
+    final_budget=http_audit.MAX_BODY
     def request(method,url,*args,**kwargs):
-        nonlocal budget
+        nonlocal budget,final_budget
         try:r=original(method,url,*args,**kwargs)
         except requests.RequestException as exc:
             try:events.append({'kind':'http_failure','method':method,'url':http_audit.url_evidence(url),'exception_type':type(exc).__name__})
@@ -121,9 +122,11 @@ def attach_trace(session, events):
             for exchange in [*r.history,r]:
                 if callable(getattr(events,'defer_api_exchange',None)):
                     size=len(exchange.content) if not kwargs.get('stream') else None
-                    include=size is not None and size<=budget and size<=http_audit.MAX_BODY
+                    is_final=urlsplit(exchange.url).path=='/ajax/equipment/checkout'
+                    include=size is not None and size<=(final_budget if is_final else budget) and size<=http_audit.MAX_BODY
                     if include:
-                        budget-=size
+                        if is_final:final_budget-=size
+                        else:budget-=size
                         events.defer_api_exchange(lambda r=exchange:http_audit.response_evidence(r,events.audit_key,True),'http_exchange')
                     else:
                         events.append({'kind':'http_exchange','method':exchange.request.method,'url':http_audit.url_evidence(exchange.url),'status':exchange.status_code,'response_bytes':size,'capture_limit':'raw_memory_budget'})

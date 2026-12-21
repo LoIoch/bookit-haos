@@ -31,7 +31,7 @@ def blocked(root, opening, cfg):
     if exists(guard(root,opening)):return True
     import configuration,booking_history
     day=target(opening,cfg);start,end=configuration.interval_for(day,cfg)
-    return booking_history.satisfies(root,day,start,end,cfg.get('candidate_seats',(cfg['ids']['seat_id'],)))
+    return booking_history.satisfies(root,day,start,end,configuration.seats_for(day,cfg))
 
 
 def active_opening(now, cfg, root=None):

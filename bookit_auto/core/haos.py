@@ -9,9 +9,9 @@ import base64
 import app, engine, diagnostic_bookit as diag, consent_page, reservation, session_store, http_audit
 from university_auth import prepare_login, complete_login, is_signed_in, AuthError
 
-from configuration import TZ, DAY_KEYS, hm, options, interval_for
+from configuration import TZ, DAY_KEYS, hm, options, interval_for, for_day, seats_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.21'
+VERSION = '1.0.0-beta.22'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -221,6 +221,7 @@ def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
 
 def perform(cfg,root,events,now,live=False,opening=None):
     day=target_for(opening or now,cfg)
+    cfg=for_day(day,cfg)
     if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
         events.append({'test':'booking','result':'recovery_deadline_passed'});return
     app.select_seat(cfg['ids']['seat_id'])
@@ -379,6 +380,7 @@ def cycle_outcome(events,root,day,expected_seats=None):
     return 'unavailable'
 
 def run_once(cfg,root,now,live=False,opening=None):
+    cfg=for_day(target_for(opening or now,cfg),cfg)
     worker_started=datetime.now(TZ).isoformat()
     events=PersistentEvents(root,now,live,cfg['retention'])
     if 'dispatch_diagnostic' in cfg:
@@ -410,7 +412,7 @@ def public_status(cfg,root):
     if cfg['mode']=='schedule':
         for opening in scheduling.upcoming(now,cfg,root):
             day=target_for(opening,cfg);start,end=interval_for(day,cfg)
-            plans.append({'opening':opening.isoformat(),'target':day.isoformat(),'start':fmt(start),'end':fmt(end),'seats':[cfg['ids']['seat_id']],'kind':'Récurrent'})
+            plans.append({'opening':opening.isoformat(),'target':day.isoformat(),'start':fmt(start),'end':fmt(end),'seats':list(seats_for(day,cfg)),'kind':'Récurrent'})
         for j in job_plan.upcoming(now,cfg,root):
             plans.append({'opening':j['at'].isoformat(),'target':j['day'].isoformat(),'start':fmt(j['start']),'end':fmt(j['end']),'seats':list(j['seats']),'kind':'Ponctuel'})
         plans.sort(key=lambda p:datetime.fromisoformat(p['opening']).timestamp())

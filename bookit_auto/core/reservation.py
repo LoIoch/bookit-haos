@@ -7,6 +7,14 @@ from bs4 import BeautifulSoup
 import app, engine, booking_history
 
 
+def overlap_refusal(response):
+    """Known explicit Bookit business refusal; a generic 500 remains uncertain."""
+    if response.status_code!=500:return False
+    body=getattr(response,'text','')
+    if not isinstance(body,str) or len(body)>8192:return False
+    text=' '.join(BeautifulSoup(body,'html.parser').get_text(' ',strip=True).casefold().split())
+    return 'les réservations simultanées ne sont pas autorisées : vous avez déjà une autre réservation en parallèle à ce créneau.' in text
+
 def submit_once(session, day, start, end, data, events, ask=input, directory=None, operation_id=None):
     # Separate from dry-run transport; strictly one verified endpoint and no redirects.
     if len(data)!=3 or dict(data).get('returnUrl')!='/seat/'+str(app.IDS['seat_id']) or dict(data).get('logoutUrl')!='logout' or not str(dict(data).get('session','')).isdigit():
@@ -25,9 +33,12 @@ def submit_once(session, day, start, end, data, events, ask=input, directory=Non
         ok=r.status_code==200 and isinstance(html,str) and bool(BeautifulSoup(html,'html.parser').select_one('.s-lc-eq-success-title'))
     except requests.RequestException:
         events.append({'test':'booking_result','result':'unknown'});print('Résultat incertain : vérifie Bookit. Ne relance pas.');return
-    if not ok and (r.status_code==429 or bool(getattr(r,'headers',{}).get('Retry-After')) and r.status_code>=400 or isinstance(html,dict) and bool(html.get('limitIssues'))):
-        record['state']='refused';atomic(guard,json.dumps(record).encode())
-        events.append({'test':'booking_result','result':'refused','status':r.status_code});return
+    overlap=not ok and overlap_refusal(r)
+    if not ok and (overlap or r.status_code==429 or bool(getattr(r,'headers',{}).get('Retry-After')) and r.status_code>=400 or isinstance(html,dict) and bool(html.get('limitIssues'))):
+        record['state']='refused'
+        if overlap:record['refusal_reason']='overlapping_reservation'
+        atomic(guard,json.dumps(record).encode())
+        events.append({'test':'booking_result','result':'refused','status':r.status_code,**({'reason':'overlapping_reservation'} if overlap else {})});return
     if not ok:
         events.append({'test':'booking_result','result':'unknown','status':r.status_code});print('Confirmation non reconnue : vérifie Bookit. Ne relance pas.');return
     record['state']='confirmed'

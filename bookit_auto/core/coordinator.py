@@ -29,7 +29,7 @@ def intent(cfg,root,now):
     job=job_plan.active(now,cfg,root)
     if job is not None:return job_plan.configuration(cfg,job),job['at'],job_plan.guard(root,job)
     opening=scheduling.active_opening(now,cfg,root)
-    if opening is not None:return cfg,opening,scheduling.guard(root,opening)
+    if opening is not None:return accounts.configuration.for_day(scheduling.target(opening,cfg),cfg),opening,scheduling.guard(root,opening)
     # A slow worker, a reboot or an internal conflict must not silently consume the
     # whole opportunity. Admit a first attempt within the same bounded recovery window.
     for planned,opening,path,eligible in recovery.plans(cfg,root,now):
@@ -52,9 +52,10 @@ def conflicts(a,b):
 
 def wanted(cfg,opening):
     day=haos.target_for(opening,cfg);start,end=haos.interval_for(day,cfg)
-    return day.isoformat(),start.strftime('%H:%M') if start else '',end.strftime('%H:%M') if end else '',set(cfg.get('candidate_seats',(cfg['ids']['seat_id'],)))
+    return day.isoformat(),start.strftime('%H:%M') if start else '',end.strftime('%H:%M') if end else '',set(accounts.configuration.seats_for(day,cfg))
 
 def candidate_filter(cfg,opening,blocked):
+    cfg=accounts.configuration.for_day(haos.target_for(opening,cfg),cfg)
     request=wanted(cfg,opening);excluded=set()
     for other in blocked:
         if conflicts(request,other):excluded.update(other[3])
@@ -160,7 +161,7 @@ class Coordinator:
                 if openings and min(t.timestamp() for t in openings)-now.timestamp()<180:raise ValueError('schedule_near')
                 if cfg['auto_checkin'] and any(checkin.eligibility(r,now)=='awaiting_presence' for r in booking_history.read(root,since=now.date().isoformat())):raise ValueError('checkin_near')
             self.last_availability=time.monotonic()
-            self.launch(ident,'availability',cfg,now,pending=(day,datetime.combine(day,start),datetime.combine(day,end),cfg['candidate_seats']))
+            self.launch(ident,'availability',cfg,now,pending=(day,datetime.combine(day,start),datetime.combine(day,end),accounts.configuration.seats_for(day,cfg)))
     def record_booking_wait(self,ident,opening,now,reason,active_kind=None,planned=None):
         key=opening.isoformat()
         state=self.booking_waits.get(ident)

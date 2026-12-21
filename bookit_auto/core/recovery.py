@@ -23,7 +23,7 @@ def identity(cfg,opening):
     start,end=configuration.interval_for(day,cfg)
     if not start or not end:raise ValueError('recovery_interval')
     return {'opening':opening.isoformat(),'date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),
-            'seats':list(cfg.get('candidate_seats',(cfg['ids']['seat_id'],))), 'job_id':cfg.get('job_id')}
+            'seats':list(configuration.seats_for(day,cfg)), 'job_id':cfg.get('job_id')}
 
 def encode(row):return json.dumps(row,ensure_ascii=False,separators=(',',':')).encode()
 def write(path,row):atomic(path,encode(row));return row
@@ -148,7 +148,7 @@ def queue_instant(cfg,root,now,day,start,end,seats,*,watch_id=None,watch_scan=No
     if not start or not end or start>=end:raise ValueError('instant_interval')
     start_at=datetime.combine(day,start,tzinfo=now.tzinfo);end_at=datetime.combine(day,end,tzinfo=now.tzinfo)
     if now>=instant_cutoff(start_at,end_at):raise ValueError('instant_interval')
-    wanted_seats=seat_resolver.parse_seats(seats,cfg['candidate_seats'])
+    wanted_seats=seat_resolver.parse_seats(seats,configuration.seats_for(day,cfg))
     path=root/'attempts'/'instant.lock';previous=read(path)
     if exists(path):
         if not previous or previous['state']!='finished':raise ValueError('recovery_near')
@@ -180,7 +180,7 @@ def plans(cfg,root,now):
     for delta in (-1,0,1):
         opening=scheduling.opening_on(now.date()+timedelta(days=delta),cfg['trigger'],now.tzinfo)
         if opening and -scheduling.PREP_SECONDS<=now.timestamp()-opening.timestamp():
-            yield cfg,opening,scheduling.guard(root,opening),scheduling.eligible(opening,cfg)
+            yield configuration.for_day(scheduling.target(opening,cfg),cfg),opening,scheduling.guard(root,opening),scheduling.eligible(opening,cfg)
 
 def pending(cfg,root,now,*,active=False):
     """Return one pending journal, including waiting-before-due. No replay if config changed."""

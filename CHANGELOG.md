@@ -1,3 +1,10 @@
+# 1.0.0-beta.22
+
+- Préférences de places par date dans le calendrier : ordre persistant, reprise, défaut des nouvelles demandes immédiates/surveillances, rétablissement indépendant des horaires et validation des conflits de places principales.
+- Refus explicite de réservation chevauchante (HTTP 500 observé) distingué d'une réponse inconnue ; journal et diagnostic clairs, sans nouvelle tentative de la même opération.
+- Analyse complémentaire de 906 échanges : 5 créations confirmées, 2 refus explicites, aucune référence officielle ou d'annulation retrouvée dans les confirmations de création. Le check-out depuis le menu de check-in est observé ; le parcours autonome est encore attendu.
+- 319 tests hors ligne ; aucune réservation ou annulation envoyée pour ces tests. Validation réelle HAOS à poursuivre.
+
 # 1.0.0-beta.21
 
 - Exploite les captures d'annulation du 21 décembre : vérification de la page officielle et POST individuel uniquement, avec confirmation explicite dans le calendrier avant le début du créneau.

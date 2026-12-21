@@ -28,3 +28,13 @@ def selected_date(value,today):
     try:d=date.fromisoformat(value)
     except (ValueError,TypeError):return today
     return d if abs((d-today).days)<=366 else today
+
+
+def seats_editable(day,cfg,now):
+    if cfg is None or not 0<=(day-now.date()).days<=366:return False
+    opening=opening_for(day,cfg)
+    # Do not change the intent during the scheduled dispatch/recovery window.
+    if cfg['mode']=='schedule' and opening and scheduling.eligible(opening,cfg):
+        import recovery
+        if -scheduling.PREP_SECONDS<=now.timestamp()-opening.timestamp()<recovery.WINDOW:return False
+    return True

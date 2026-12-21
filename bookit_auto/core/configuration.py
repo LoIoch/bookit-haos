@@ -78,3 +78,15 @@ def options(raw, *, library_fixed=False):
 
 def interval_for(day,cfg):
     return cfg.get('manual_interval') or cfg.get('date_intervals',{}).get(day.isoformat()) or cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]
+
+
+def seats_for(day,cfg):
+    """Date-specific order is a recurring default, never a rewrite of an explicit intent."""
+    base=cfg.get('candidate_seats',(cfg['ids']['seat_id'],))
+    if cfg.get('manual_day') or cfg.get('job_id') or cfg.get('date_seats_applied'):return base
+    return cfg.get('date_seats',{}).get(day.isoformat(),base)
+
+def for_day(day,cfg):
+    if cfg.get('manual_day') or cfg.get('job_id') or cfg.get('date_seats_applied'):return cfg
+    seats=seats_for(day,cfg)
+    return {**cfg,'ids':{**cfg['ids'],'seat_id':seats[0]},'candidate_seats':seats,'date_seats_applied':True}

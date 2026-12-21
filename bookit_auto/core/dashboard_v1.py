@@ -165,7 +165,7 @@ def watch_panel(ident,csrf,root,cfg,now,selected,pair,busy,protected):
         earliest=now.replace(second=0,microsecond=0,minute=30 if now.minute>=30 else 0)
     latest=min(earliest+timedelta(hours=2),stop-watch_v1.MIN_DURATION)
     if earliest>latest or now>=recovery.instant_cutoff(latest,stop):return ''.join(parts)
-    params={'opening':row.get('opening',watch_v1.DEFAULT_OPENING) if row else watch_v1.DEFAULT_OPENING,'earliest':earliest.strftime('%H:%M'),'latest':latest.strftime('%H:%M'),'end':stop.strftime('%H:%M'),'seats':cfg['candidate_seats']}
+    params={'opening':row.get('opening',watch_v1.DEFAULT_OPENING) if row else watch_v1.DEFAULT_OPENING,'earliest':earliest.strftime('%H:%M'),'latest':latest.strftime('%H:%M'),'end':stop.strftime('%H:%M'),'seats':configuration.seats_for(selected,cfg)}
     parts.append('<section class="day-action"><details><summary><strong>Surveiller une place libre</strong></summary><p class="muted">Vérifiez l’heure réelle d’ouverture. Le jour choisi, première série à l’ouverture + 30 min, puis toutes les 30 min : jusqu’à 5 passages espacés de 5 s. Arrêt dès qu’un créneau complet est trouvé, en cas de refus ou d’échéance. Le début peut être décalé dans la plage choisie ; la fin reste fixe.</p>'+watch_form(ident,csrf,ds,params,'watch_start')+'</details></section>')
     return ''.join(parts)
 
@@ -177,7 +177,7 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
     for attempt in recovery.recent(root,now,limit=30):attempts.setdefault(attempt['intent']['date'],attempt)
     def tm(t):return t.strftime('%H:%M') if t else ''
     def interval_label(pair):return ' – '.join(tm(t) for t in pair) if pair and all(pair) else ''
-    parts=['<article id="calendar"><div class="calendar-header"><h2>'+e(MONTHS[first.month-1].capitalize()+' '+str(first.year))+'</h2><div class="calendar-nav"><a class="button secondary" href="'+e(url(ident,'planning',day=prev.isoformat()))+'#calendar" aria-label="Mois précédent">‹</a><a class="button secondary" href="'+e(url(ident,'planning',day=now.date().isoformat()))+'#calendar">Aujourd’hui</a><a class="button secondary" href="'+e(url(ident,'planning',day=next_month.isoformat()))+'#calendar" aria-label="Mois suivant">›</a></div></div><p class="muted">Choisissez un jour pour réserver, ajuster ses horaires ou retrouver son code.</p><div class="month-grid">']
+    parts=['<article id="calendar"><div class="calendar-header"><h2>'+e(MONTHS[first.month-1].capitalize()+' '+str(first.year))+'</h2><div class="calendar-nav"><a class="button secondary" href="'+e(url(ident,'planning',day=prev.isoformat()))+'#calendar" aria-label="Mois précédent">‹</a><a class="button secondary" href="'+e(url(ident,'planning',day=now.date().isoformat()))+'#calendar">Aujourd’hui</a><a class="button secondary" href="'+e(url(ident,'planning',day=next_month.isoformat()))+'#calendar" aria-label="Mois suivant">›</a></div></div><p class="muted">Choisissez un jour pour réserver, ajuster ses horaires et places ou retrouver son code.</p><div class="month-grid">']
     for label in DAYS:parts.append('<div class="weekday">'+e(label[:3])+'</div>')
     for week in calendar_v1.month_cells(selected):
         for day in week:
@@ -197,7 +197,7 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
             elif js:
                 label='Ponctuel'+(' + habituel' if pair else '');time_label=interval_label((js[0]['start'],js[0]['end']));styles.append('custom-day')
             elif pair:
-                label='Ajusté' if ds in raw.get('date_overrides',{}) else 'Habituel'
+                label='Ajusté' if ds in raw.get('date_overrides',{}) or ds in raw.get('date_seats',{}) else 'Habituel'
                 time_label=interval_label(pair);styles.append('custom-day' if label=='Ajusté' else 'habitual')
                 if cfg['mode']!='schedule':label+=' · pause'
                 elif not calendar_v1.editable(day,cfg,root,now):label+=' · passé'
@@ -242,8 +242,15 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
                 parts.append(form(csrf,'remove_job',ident)+hidden('index',i)+hidden('date',ds)+hidden('calendar','1')+'<button class="secondary">Retirer la demande programmée</button></form>')
             else:parts.append('<p class="muted">Déjà exécutée ou trop tard pour la modifier.</p>')
         default_pair=pair or configuration.interval_for(selected,cfg)
+        day_seats=configuration.seats_for(selected,cfg)
+        if calendar_v1.seats_editable(selected,cfg,now):
+            summary='Places pour ce jour · '+str(day_seats[0])+(' · personnalisées' if ds in cfg.get('date_seats',{}) else ' · habituelles')
+            parts.append('<details class="day-action"><summary>'+e(summary)+'</summary><p class="muted">Préférences de ce jour uniquement, pour le planning et les nouvelles demandes. Ne modifie pas une réservation ou une surveillance déjà enregistrée.</p>'+form(csrf,'calendar_seats_save',ident)+hidden('date',ds)+seat_field('seats','Places souhaitées, par ordre',', '.join(map(str,day_seats)))+'<button>Enregistrer les places du jour</button></form>')
+            if ds in cfg.get('date_seats',{}):
+                parts.append(form(csrf,'calendar_seats_reset',ident)+hidden('date',ds)+'<button class="secondary">Rétablir les places habituelles</button></form>')
+            parts.append('</details>')
         if calendar_v1.editable(selected,cfg,root,now) and not selected_jobs:
-            parts.append('<section class="day-action"><h4>Prévoir ce jour</h4><p class="muted">Lancement '+e(calendar_v1.opening_for(selected,cfg).strftime('%d/%m à %H:%M:%S'))+' · places favorites'+(' · planning en pause' if cfg['mode']!='schedule' else '')+'</p>')
+            parts.append('<section class="day-action"><h4>Prévoir ce jour</h4><p class="muted">Lancement '+e(calendar_v1.opening_for(selected,cfg).strftime('%d/%m à %H:%M:%S'))+' · place '+e(day_seats[0])+(' · planning en pause' if cfg['mode']!='schedule' else '')+'</p>')
             parts.append(form(csrf,'calendar_save',ident)+hidden('date',ds)+'<div class="fields">'+field('start','Début',tm(default_pair[0]),'time','required')+field('end','Fin',tm(default_pair[1]),'time','required')+'</div><button>Enregistrer pour ce jour</button></form>')
             if ds in raw.get('date_overrides',{}) or ds in raw.get('skip_dates',[]):
                 parts.append(form(csrf,'calendar_reset',ident)+hidden('date',ds)+'<button class="secondary">Revenir au planning habituel</button></form>')
@@ -255,7 +262,7 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
                 if selected==now.date() and instant_start and instant_end and now>=recovery.instant_cutoff(datetime.combine(selected,instant_start,configuration.TZ),datetime.combine(selected,instant_end,configuration.TZ)):
                     instant_start=now.replace(second=0,microsecond=0,minute=30 if now.minute>=30 else 0).time()
                     if instant_start>=instant_end:instant_end=None
-                parts.append(form(csrf,'book_now',ident)+hidden('date',ds)+'<div class="fields">'+field('start','Début',tm(instant_start),'time','required')+field('end','Fin',tm(instant_end),'time','required')+'</div>'+seat_field('seats','Places souhaitées, par ordre (IDs ou liens)',', '.join(map(str,cfg['candidate_seats'])))+'<button>Réserver maintenant</button></form></section>')
+                parts.append(form(csrf,'book_now',ident)+hidden('date',ds)+'<div class="fields">'+field('start','Début',tm(instant_start),'time','required')+field('end','Fin',tm(instant_end),'time','required')+'</div>'+seat_field('seats','Places souhaitées, par ordre (IDs ou liens)',', '.join(map(str,day_seats)))+'<button>Réserver maintenant</button></form></section>')
             else:parts.append('<p class="muted">Complétez le compte et son consentement pour réserver.</p>')
         elif not recovery.instant_open(selected,now) and selected>=now.date() and not calendar_v1.editable(selected,cfg,root,now):parts.append('<p class="muted">La journée n’est pas encore ouverte à la réservation immédiate.</p>')
         if selected>=now.date():
@@ -468,6 +475,16 @@ def mutate(store,coord,f):
         tab='planning'
     elif action=='seats':
         raw['seat_url']=f['seat_url'];raw['favorites']=seat_resolver.tokens(f.get('favorites',''));tab='places'
+    elif action in ('calendar_seats_save','calendar_seats_reset'):
+        now=datetime.now(configuration.TZ);day=date.fromisoformat(f['date']);ds=day.isoformat()
+        cfg=accounts.validate(raw);root=store.root_for(ident)
+        if ident in coord.active or not calendar_v1.seats_editable(day,cfg,now):raise ValueError('calendar_locked')
+        pending=recovery.pending(cfg,root,now)
+        if pending and pending[3]['intent']['date']==ds:raise ValueError('calendar_locked')
+        rows=dict(raw.get('date_seats',{}))
+        if action=='calendar_seats_save':rows[ds]=seat_resolver.parse_seats(f['seats'])
+        else:rows.pop(ds,None)
+        raw['date_seats']=rows;tab='planning'
     elif action in ('calendar_save','calendar_reset','edit_job_hours'):
         now=datetime.now(configuration.TZ);day=date.fromisoformat(f['date']);ds=day.isoformat()
         cfg=accounts.validate(raw);root=store.root_for(ident)
@@ -558,7 +575,7 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 path=store.root_for(ident)/'reports'/name
                 if not report_web.read_report(path):return self.reply(404,b'Not found')
                 return self.reply(200,path.read_bytes(),'application/json')
-            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'cancellation_started':'Annulation demandée. Actualisez le calendrier pour voir le résultat.', 'cancellation_unavailable':'Annulation impossible : vérifiez la réservation, son lien et son horaire.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage non expirée : fin au moins 30 minutes après le dernier début et première vérification avant l’échéance.', 'watch_saved':'Surveillance enregistrée. Consultez la prochaine vérification dans le calendrier.', 'watch_updated':'Surveillance modifiée et enregistrée.', 'watch_stopped':'Surveillance arrêtée.', 'watch_restarted':'Surveillance réactivée. Les nouveaux paramètres sont enregistrés.', 'watch_deleted':'Surveillance supprimée du calendrier. Les journaux sont conservés.', 'incident_cleared':'Alerte effacée. Rapport conservé.', 'incidents_cleared':'Alertes effacées pour tous les comptes. Rapports conservés.', 'watch_stale':'La surveillance a changé depuis l’affichage. Actualisez le calendrier.', 'invalid_favorites':'Indiquez entre 1 et 100 places au total.', 'duplicate_seats':'La liste contient des IDs en double.', 'duplicate_primary':'Cette place principale est déjà affectée à un autre compte. Choisissez une place principale différente.', 'primary_required':'Renseignez une place principale unique pour le nouveau compte.', 'invalid_seat_url':'ID ou lien de place invalide.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
+            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'duplicate_day_primary':'Cette place principale est déjà prévue pour un autre compte sur un créneau chevauchant.','calendar_locked':'Modification impossible pendant une réservation ou sa reprise, ou pour une date passée.','ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'cancellation_started':'Annulation demandée. Actualisez le calendrier pour voir le résultat.', 'cancellation_unavailable':'Annulation impossible : vérifiez la réservation, son lien et son horaire.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage non expirée : fin au moins 30 minutes après le dernier début et première vérification avant l’échéance.', 'watch_saved':'Surveillance enregistrée. Consultez la prochaine vérification dans le calendrier.', 'watch_updated':'Surveillance modifiée et enregistrée.', 'watch_stopped':'Surveillance arrêtée.', 'watch_restarted':'Surveillance réactivée. Les nouveaux paramètres sont enregistrés.', 'watch_deleted':'Surveillance supprimée du calendrier. Les journaux sont conservés.', 'incident_cleared':'Alerte effacée. Rapport conservé.', 'incidents_cleared':'Alertes effacées pour tous les comptes. Rapports conservés.', 'watch_stale':'La surveillance a changé depuis l’affichage. Actualisez le calendrier.', 'invalid_favorites':'Indiquez entre 1 et 100 places au total.', 'duplicate_seats':'La liste contient des IDs en double.', 'duplicate_primary':'Cette place principale est déjà affectée à un autre compte. Choisissez une place principale différente.', 'primary_required':'Renseignez une place principale unique pour le nouveau compte.', 'invalid_seat_url':'ID ou lien de place invalide.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
             except (ValueError,OSError,sqlite3.Error):return self.reply(503,b'Local state unavailable')
         def do_POST(self):
             if self.client_address[0]!=trusted_ip:return self.reply(403,b'Forbidden')
@@ -571,21 +588,21 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 f={k:v[0] for k,v in q.items()}
                 if not hmac.compare_digest(f.get('csrf',''),csrf):return self.reply(403,b'Forbidden')
                 with coord.lock:ident,tab=mutate(store,coord,f)
-                extra={'day':f['date']} if tab=='planning' and (f['action'] in ('calendar_save','calendar_reset','edit_job_hours','book_now','cancel_booking','cancel_now','watch_start','watch_update','watch_stop','watch_restart','watch_delete') or f.get('calendar')=='1') else {}
+                extra={'day':f['date']} if tab=='planning' and (f['action'] in ('calendar_seats_save','calendar_seats_reset','calendar_save','calendar_reset','edit_job_hours','book_now','cancel_booking','cancel_now','watch_start','watch_update','watch_stop','watch_restart','watch_delete') or f.get('calendar')=='1') else {}
                 return self.reply(303,location=url(ident,tab,notice={'book_now':'queued','cancel_booking':'cancellation_started','watch_start':'watch_saved','watch_update':'watch_updated','watch_stop':'watch_stopped','watch_restart':'watch_restarted','watch_delete':'watch_deleted','incident_dismiss':'incident_cleared','incidents_dismiss_all':'incidents_cleared'}.get(f['action'],'ok'),**extra)+('#calendar' if extra else ''))
             except (ValueError,KeyError,TypeError,OSError,sqlite3.Error) as exc:
-                if 'f' in locals() and f.get('action') in ('book_now','cancel_booking','cancel_now','calendar_save','calendar_reset','edit_job_hours','watch_start','watch_update','watch_stop','watch_restart','watch_delete') and f.get('date'):
-                    code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('cancellation_unavailable','instant_closed','instant_interval','recovery_near','schedule_near','account_busy','consent_required','watch_exists','watch_stale','watch_interval','invalid_favorites','duplicate_seats','invalid_seat_url') else 'error'
+                if 'f' in locals() and f.get('action') in ('book_now','cancel_booking','cancel_now','calendar_seats_save','calendar_seats_reset','calendar_save','calendar_reset','edit_job_hours','watch_start','watch_update','watch_stop','watch_restart','watch_delete') and f.get('date'):
+                    code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('cancellation_unavailable','instant_closed','instant_interval','recovery_near','schedule_near','account_busy','consent_required','watch_exists','watch_stale','watch_interval','invalid_favorites','duplicate_seats','invalid_seat_url','duplicate_day_primary','calendar_locked') else 'error'
                     return self.reply(303,location=url(f.get('account','owner'),'planning',day=f['date'],notice=code)+'#calendar')
                 if 'f' in locals() and f.get('action') in ('incident_dismiss','incidents_dismiss_all'):
                     return self.reply(303,location=url(f.get('account','owner'),'home' if f.get('return_tab')=='home' else 'diagnostics',notice='error'))
                 if 'f' in locals() and f.get('action')=='mail_sync':
                     return self.reply(303,location=url(f.get('account','owner'),'settings',notice='error'))
                 if 'f' in locals() and f.get('action')=='seats':
-                    code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('invalid_favorites','duplicate_seats','invalid_seat_url','duplicate_primary') else 'error'
+                    code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('invalid_favorites','duplicate_seats','invalid_seat_url','duplicate_primary','duplicate_day_primary') else 'error'
                     return self.reply(303,location=url(f.get('account','owner'),'places',notice=code))
                 if 'f' in locals() and f.get('action')=='identity':
-                    code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('duplicate_primary','primary_required','duplicate_seats','invalid_seat_url') else 'error'
+                    code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('duplicate_primary','duplicate_day_primary','primary_required','duplicate_seats','invalid_seat_url') else 'error'
                     return self.reply(303,location=url(f.get('account') or 'owner','accounts',notice=code))
                 return self.reply(303,location=url('owner','home',notice='error'))
     return Handler

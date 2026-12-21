@@ -7,7 +7,7 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 from persistence import atomic, ensure_directory
 import configuration, seat_resolver, libraries
-from datetime import date,time
+from datetime import date,time,datetime
 
 MAX_ACCOUNTS=12
 GLOBAL_TRIGGER_KEY='booking_trigger'
@@ -31,12 +31,30 @@ def validate(raw):
     ids=[cfg['ids']['seat_id']]+[seat_resolver.seat_id(str(v)) for v in seats]
     if len(set(ids))!=len(ids):raise ValueError('duplicate_seats')
     cfg['candidate_seats']=tuple(ids)
+    overrides=raw.get('date_seats',{})
+    if not isinstance(overrides,dict) or len(overrides)>366:raise ValueError('invalid_favorites')
+    cfg['date_seats']={}
+    for day,values in overrides.items():
+        if not isinstance(day,str) or date.fromisoformat(day).isoformat()!=day or not isinstance(values,list) or not 1<=len(values)<=seat_resolver.MAX_SEATS:raise ValueError('invalid_favorites')
+        ordered=tuple(seat_resolver.seat_id(str(v)) for v in values)
+        if len(set(ordered))!=len(ordered):raise ValueError('duplicate_seats')
+        cfg['date_seats'][day]=ordered
     dates=raw.get('skip_dates',[])
     if not isinstance(dates,list) or len(dates)>366 or any(not isinstance(d,str) or date.fromisoformat(d).isoformat()!=d for d in dates):raise ValueError('invalid_exceptions')
     cfg['skip_dates']=set(dates)
     if cfg['mode']=='schedule' and cfg['offset']==4 and cfg['trigger']<time(21):raise ValueError('before_opening')
     if cfg['mode']=='schedule' and not cfg['username'].strip():raise ValueError('missing_user')
     return cfg
+
+def day_primary_conflict(a,b,today):
+    if a['mode']!='schedule' or b['mode']!='schedule':return False
+    for ds in a.get('date_seats',{}).keys() | b.get('date_seats',{}).keys():
+        day=date.fromisoformat(ds)
+        if day<today or any(ds in c.get('skip_dates',()) or (ds not in c['date_intervals'] and day.isoweekday() not in c['days']) for c in (a,b)):continue
+        if configuration.seats_for(day,a)[0]!=configuration.seats_for(day,b)[0]:continue
+        start,end=configuration.interval_for(day,a);other_start,other_end=configuration.interval_for(day,b)
+        if all((start,end,other_start,other_end)) and start<other_end and other_start<end:return True
+    return False
 
 def primary_seat(raw):
     return seat_resolver.seat_id(str(raw.get('seat_url',DEFAULT['seat_url'])))
@@ -120,9 +138,12 @@ class Store:
             c.execute('BEGIN IMMEDIATE')
             for other in c.execute('SELECT id,config FROM accounts').fetchall():
                 if other['id']==ident:continue
-                try:seat=primary_seat(self.decrypt(other['config']))
+                try:other_raw=self.decrypt(other['config']);seat=primary_seat(other_raw)
                 except (ValueError,TypeError,KeyError):continue
                 if seat==primary:raise ValueError('duplicate_primary')
+                try:other_cfg=validate({**other_raw,'trigger':raw['trigger']})
+                except (ValueError,TypeError,KeyError):continue
+                if day_primary_conflict(cfg,other_cfg,datetime.now(configuration.TZ).date()):raise ValueError('duplicate_day_primary')
             if ident:
                 old=c.execute('SELECT login FROM accounts WHERE id=?',(ident,)).fetchone()
                 if old is None:raise ValueError('unknown_account')

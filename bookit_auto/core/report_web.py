@@ -102,6 +102,7 @@ def summarize(report):
     ready=any(e.get('test')=='bookit_checkout_ready' and e.get('result')=='success' for e in events)
     terminal=next((e for e in reversed(events) if e.get('test') in ('booking','bookit_stop','auth_stop','network','configuration','local_error','booking_confirmation')), {})
     if result.get('result')=='confirmed':label,kind='Réservation confirmée','ok'
+    elif result.get('result')=='refused':label,kind='Refus ou limitation Bookit','bad'
     elif submitted or result.get('result')=='unknown':label,kind='Résultat incertain — vérifier Bookit','warn'
     elif not report.get('complete'):label,kind='En cours ou interrompu','warn'
     elif ready and report.get('mode')=='diagnostic':label,kind='Diagnostic réussi','ok'
@@ -132,6 +133,7 @@ def summarize(report):
         elif cycle.get('reason')=='submission_unknown':label,kind=cause,'warn'
         elif cycle.get('state')=='finished':label,kind=cause,'bad'
         if cycle.get('last_reason'):label+=' · '+CYCLE_LABELS.get(cycle['last_reason'],'Incident')
+    if result.get('result')=='refused' and result.get('reason')=='overlapping_reservation':label,kind='Refus Bookit : réservation simultanée (créneau chevauchant)','bad'
     incidents=[]
     if run.get('cycle',1)>1:incidents.append('Reprise n°'+str(run['cycle']-1)+' (tentative '+str(run['cycle'])+')'+' · '+CYCLE_LABELS.get(run.get('previous_reason'),'Incident précédent'))
     if any(e.get('test')=='worker_interrupted' for e in events):incidents.append('Processus interrompu — rapport précédent potentiellement incomplet')

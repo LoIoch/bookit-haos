@@ -70,7 +70,7 @@ def validate_parameters(root,cfg,now,day,earliest,latest,end,seats,opening):
     start,last,stop=(datetime.combine(d,configuration.hm(v),configuration.TZ) for v in (earliest,latest,end))
     first=datetime.combine(d,configuration.hm(opening),configuration.TZ)+INTERVAL
     if not start<=last<=stop-MIN_DURATION or max(now,first)>=recovery.instant_cutoff(last,stop):raise ValueError('watch_interval')
-    wanted=seat_resolver.parse_seats(seats,cfg['candidate_seats'])
+    wanted=seat_resolver.parse_seats(seats,configuration.seats_for(d,cfg))
     return {'date':d.isoformat(),'earliest':earliest,'latest':latest,'end':end,'opening':opening,'seats':wanted}
 
 def create(root,cfg,now,day,earliest,latest,end,seats,opening=DEFAULT_OPENING):

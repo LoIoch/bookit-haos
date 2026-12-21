@@ -1,17 +1,17 @@
 # Bookit Auto — feuille de route
 
-Mise à jour : 21 décembre 2026 · base logicielle : 1.0.0-beta.21.
+Mise à jour : 21 décembre 2026 · base logicielle : 1.0.0-beta.22.
 
 Le calendrier reste le point d'entrée unique. Les réservations doivent correspondre à un besoin réel du titulaire, avec son accord. Bookit reste seul décisionnaire des disponibilités, quotas, délais et confirmations. Une soumission incertaine ne doit pas être rejouée automatiquement par sa propre opération ; une nouvelle demande explicite reste possible, indépendamment de la date. Toute présence déclarée doit être effective.
 
-## État actuel (beta.21)
+## État actuel (beta.22)
 
 - Beta.20 : suppression du verrou de date et du délai local d'une minute entre demandes terminées. Identité locale indépendante pour chaque soumission, historique et codes existants préservés ; rapprochement mail par version, en cas d'ambiguïté aucune attribution arbitraire. Le coordinateur arbitre les conflits prévisibles avant lancement et journalise chaque intention pour ne pas la répéter à chaque tick. Les nouvelles demandes peuvent entrer sur une date déjà réservée ou incertaine, sans annulation implicite. La confirmation finale et les limites restent du ressort de Bookit. Le modèle de référence officielle et l'annulation individuelle sont complétés en beta.21 pour les cas vérifiés ; le check-out et remplacement restent à faire.
 
 - Multi-comptes, démarrage à la seconde, quatre travailleurs maximum, priorité et protection locale des places principales distinctes ; favoris de secours testés dans l'ordre. Préparation de la place principale et de l'authentification avant l'ouverture.
 - Reprises bornées en préparation (2 et 4 s), puis cycles complets persistants (+30 et +60 s, fenêtre de décision de 5 min), nouvelles grilles ; distinction occupée / en attente / non vérifiée / anomalie. Un panier précédent peut expliquer une occupation, sans que cela prouve sa détention. Pas de rejeu d'une confirmation incertaine ni de dépassement des limites du serveur.
 - Beta.18 : adaptation aux bornes d'une grille continue et cohérente, jamais pour contourner un créneau occupé. Les heures de surveillance restent exactes.
-- Calendrier central avec horaires/intentions par date, préremplissage hebdomadaire, réservation immédiate, codes et incidents ; annulation d'une intention locale distincte de l'annulation réelle Bookit (non implémentée).
+- Calendrier central avec horaires/intentions par date, préremplissage hebdomadaire, réservation immédiate, codes et incidents ; annulation d'une intention locale distincte de l'annulation réelle Bookit (implémentée pour les futures réservations au lien importé).
 - Surveillance persistante et éditable : jour choisi, ouverture réelle +30 min, séries toutes les demi-heures, jusqu'à cinq passages espacés de 5 s après chaque passage, 100 préférences au maximum. La demi-heure en cours est admissible si la grille le permet ; le check-in dépend du code, des règles du service et de la présence effective.
 - Import IMAP centralisé (dossier dédié, un seul compte mail, transferts autorisés explicitement), file SQLite chiffrée, rapprochement exact par date/heures/bibliothèque/place. Les confirmations et deux sujets d'annulation sont reconnus. Depuis beta.19, le client Gmail en lecture seule (optionnel) peut rattraper les messages manqués et analyser leur MIME, indépendamment du template HA ; validation réelle encore nécessaire.
 - Rapports JSON par tentative, données techniques en RAM puis export après exécution, ZIP global expurgé, alertes effaçables sans supprimer les preuves. Beta.19 ajoute les structures HTTPS du parcours de réservation, y compris la réponse finale, et le journal persistant IMAP.
@@ -39,13 +39,22 @@ Le calendrier reste le point d'entrée unique. Les réservations doivent corresp
 - Garder les détails volumineux en RAM pendant les réservations sensibles au temps ; persister indépendamment les étapes métier critiques avant et après toute action réelle. Étudier un mini-journal de crash borné pour retrouver la dernière étape même après arrêt brutal, sans ralentissement notable. Mesurer les performances avant/après, ne pas sacrifier la réservation pour les logs.
 - Sur HA, configuration persistante de debug ciblé possible via `logger.logs.homeassistant.components.imap: debug` ; attention aux contenus privés et au volume, désactiver après validation. Les journaux HA aident mais ne remplacent pas le journal Bookit.
 
-## P0 — Ajustement de la place par date dans le calendrier
+## P0 — Ajustement de la place par date dans le calendrier — réalisé en beta.22 (hors plan cliquable)
 
 - Ajouter un champ compact « Place(s) pour ce jour », prérempli par les favoris du compte, avec ordre de préférence, IDs/liens, sélection des groupes/plans lorsque disponibles. Afficher la place principale du jour sur la journée sélectionnée ; bouton « Rétablir les favoris habituels ». Aucun changement de la semaine habituelle, des autres dates ou des autres comptes.
 - Appliquer l'exception de date aux réservations récurrentes et aux reprises, même après redémarrage ; utiliser la liste explicitement choisie pour la réservation immédiate et la surveillance. Valider les conflits locaux de place principale et de créneaux entre comptes, ainsi que l'ordre de secours. Conserver les horaires saisis. Ne pas modifier une opération en cours ni une réservation réelle existante.
 - Distinguer clairement ce réglage d'une intention future du bouton « Modifier la réservation » sur une réservation déjà confirmée (étape suivante). Cette exception locale ne nécessite pas les nouvelles captures réseau.
 
-## Avancement du 21 décembre — beta.21
+## Avancement du 21 décembre — beta.22
+
+- Les préférences par date sont conservées dans la configuration chiffrée, utilisées au lancement et dans les reprises, et proposées pour les nouvelles demandes. Les heures et réservations existantes sont intactes. Les plans cliquables/groupes de favoris restent à réaliser.
+- Capture complémentaire de 906 échanges : cinq succès de création (/ajax/equipment/checkout, JSON contenant du HTML), deux refus explicites HTTP 500 « réservations simultanées … autre réservation en parallèle à ce créneau ». Ce dernier cas est désormais un refus terminal identifié dans les diagnostics, contrairement à un HTTP 500 générique.
+- Comparaison directe des trois UID ICS et des trois références de lien avec les URL, en-têtes et corps des échanges de création : pas de correspondance retrouvée. Les trois pages d'annulation exposent les UID numériques concordants. Les ID de panier/session ne constituent pas une identité officielle. Le mail reste la source utilisable pour l'annulation ; cela n'exclut pas un autre parcours non observé.
+- Le check-in réussi fournit un formulaire contenant un identifiant officiel et un checksum ; le check-out depuis ce formulaire effectue un POST /r/checkout avec ces champs et les coordonnées. L'autre parcours, depuis la page classique et le code, reste à enregistrer. Ne pas confondre ce POST de présence avec la confirmation de réservation.
+- Une création est refusée tant qu'une réservation chevauchante existe puis réussit après annulation ; l'atomicité ou la conservation du même panier lors d'un remplacement n'est pas démontrée. La transaction de remplacement reste à valider.
+- 319 tests hors ligne ; validation HAOS des nouveautés et du client Gmail toujours nécessaire.
+
+## Avancement du 21 décembre — beta.21 (historique)
 
 - Deux parcours d’annulation réels observés : GET de la page du lien de confirmation, présence d'un ID officiel dans la carte de réservation, POST individuel avec référence et ID ; variante « annuler tout » observée mais volontairement non implémentée. Succès métier JSON explicite sur les deux réponses.
 - Trois créations capturées : aucune référence de lien ni UID numérique de réservation retrouvé dans leur réponse finale ou leurs requêtes de préparation ; les IDs du panier ne sont pas l’ID officiel. Les trois confirmations MIME contiennent un UID `LibCal-Equipment-…` dans l’ICS, et les deux UID vérifiables correspondent aux deux pages d'annulation. Les deux mails d’annulation ne contiennent ni lien ni UID officiel.
@@ -61,7 +70,7 @@ Le calendrier reste le point d'entrée unique. Les réservations doivent corresp
 - États explicites : intention locale, en préparation, soumise/incertaine, confirmée, check-in dû/confirmé, check-out demandé/confirmé ou incertain, annulation demandée/confirmée ou incertaine, annulation automatique pour absence. Ne pas transformer un résultat inconnu en succès ni rejouer automatiquement la soumission de la même opération faute de réponse. Le titulaire confirme le 21 décembre qu'il n'existe pas de page de consultation ou de modification des réservations : le modèle ne doit pas dépendre d'une telle page. Se fonder sur le journal local, les réponses de confirmation, les mails et les pages officielles accessibles via les liens d'action. Les réservations réalisées manuellement sans preuve suffisante restent à réconcilier explicitement.
 - Les exemples de mails étudiés en décembre contiennent le code, un lien d'annulation et un ICS ; la capture existante de `POST /r/checkout` n'établit pas à elle seule le succès métier. Le titulaire indique que des liens directs d'annulation/check-out peuvent fonctionner sans connexion : à vérifier, pas une hypothèse garantie. Protéger ces liens comme des secrets porteurs, valider leur domaine, URL, association à la réservation et consentement ; ne pas exposer les liens exploitables dans des journaux, un dépôt ou des rapports. Le check-out de présence est distinct du POST de confirmation de réservation appelé `checkout`.
 
-### 3 bis. Corrélation par identifiant officiel dès la confirmation (prioritaire)
+### 3 bis. Corrélation par identifiant officiel dès la confirmation (investigation réalisée, voir beta.22)
 
 Vérification du 20 décembre des trois modèles EML et des sept captures structurées de décembre : le mail « Réservation effectuée » contient un lien `/equipment/cancel?id=…` dont le paramètre est une chaîne alphanumérique de 12 caractères dans l'exemple (ne pas supposer que ce format est universel). Il contient aussi un ICS dont l'UID est distinct ; les deux exemples de mails d'annulation n'exposent pas de référence de réservation équivalente dans leur texte. La référence du lien doit être traitée comme un secret porteur d'action, et non présumée être un ID métier public.
 
@@ -75,10 +84,10 @@ Vérification du 20 décembre des trois modèles EML et des sept captures struct
 
 Pour chaque scénario : outils développeur du navigateur, onglet Réseau, conserver le journal et démarrer avant la manipulation. Capturer la méthode, les redirections, les champs/structures de requête et réponse, ainsi que l'état de la réservation avant/après et les éventuels mails. Utiliser uniquement une réservation personnelle que le titulaire choisit réellement de modifier/libérer. Conserver les captures brutes privées ; expurger secrets, corps SSO, identifiants privés et liens d'action avant tout partage/publication.
 
-Le titulaire indique que seules les actions via les liens reçus par e-mail sont disponibles ; **deux nouvelles captures sont requises** :
+Le titulaire indique que seules les actions via les liens reçus par e-mail sont disponibles. La capture d’annulation est acquise, le check-out depuis le check-in aussi ; **reste le parcours autonome de check-out par code** :
 
-1. **Annulation d'une réservation future** : depuis le lien d'un mail dans une fenêtre privée non connectée, observer l'écran, déterminer s'il faut une confirmation, annuler volontairement, vérifier le résultat affiché et le mail reçu. Ne pas inventer de second POST si le premier est incertain.
-2. **Check-out d'une réservation en cours** : en présence effective, enregistrer le parcours officiel (si nécessaire) puis libérer une place que le titulaire n'utilisera plus. Tester si le lien suffit hors session ; vérifier le résultat affiché, les créneaux libérés si visibles et les éventuels messages. En cas d'échec, observer sans relance risquée.
+1. **Annulation d'une réservation future (capture acquise)** : depuis le lien d'un mail dans une fenêtre privée non connectée, observer l'écran, déterminer s'il faut une confirmation, annuler volontairement, vérifier le résultat affiché et le mail reçu. Ne pas inventer de second POST si le premier est incertain.
+2. **Check-out d'une réservation en cours (parcours autonome restant)** : en présence effective, enregistrer le parcours officiel (si nécessaire) puis libérer une place que le titulaire n'utilisera plus. Tester si le lien suffit hors session ; vérifier le résultat affiché, les créneaux libérés si visibles et les éventuels messages. En cas d'échec, observer sans relance risquée.
 
 En complément, les nouveaux diagnostics beta.19 d'une réservation ordinaire et son mail de confirmation permettront de rechercher la référence du lien d'annulation (`id`) dans les échanges HTTPS ; elle est distincte du `lid` de bibliothèque. Si la référence n'apparaît pas dans les données expurgées, une capture ciblée de la confirmation pourra être nécessaire. Les trois modèles EML existants restent utilisables. Il n'y a pas de capture de page de consultation ou de modification à exiger. La validation d'un remplacement réel viendra après les deux actions, dans le parcours autorisé, avec accord explicite.
 

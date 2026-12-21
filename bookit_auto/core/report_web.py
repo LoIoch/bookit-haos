@@ -88,6 +88,10 @@ def write_all_reports(store, output):
                 # a live run or retention cleanup can replace/remove it concurrently.
                 archive.writestr(prefix+'/'+path.name,json.dumps(report,ensure_ascii=False,indent=2))
                 entry['reports']+=1
+        audit=store.mail_audit_rows()
+        if audit:
+            archive.writestr('mail-audit.json',json.dumps(audit,ensure_ascii=False,indent=2))
+            manifest['mail_audit']='mail-audit.json'
         archive.writestr('manifest.json',json.dumps(manifest,ensure_ascii=False,indent=2))
 
 def summarize(report):

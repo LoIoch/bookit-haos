@@ -178,16 +178,18 @@ class Listener:
             if result=='imported': self.count+=1
             print('Import Bookit IMAP : '+result,flush=True)
 
+    def set_connection(self,state):
+        self.connection=state
     def run(self):
         delay=2
         while True:
             ws=None
             try:
                 token=os.environ.get('SUPERVISOR_TOKEN')
-                if not token: self.connection='no_token'; clock.sleep(30); continue
-                self.connection='connecting'
+                if not token: self.set_connection('no_token'); clock.sleep(30); continue
+                self.set_connection('connecting')
                 ws=websocket.create_connection(WS,timeout=10,http_no_proxy=['supervisor'],redirect_limit=0,suppress_origin=True)
-                subscribe(ws,token); self.connection='connected'; delay=2
+                subscribe(ws,token); self.set_connection('connected'); delay=2
                 ws.settimeout(5); ping=None; seq=1; last_seen=clock.monotonic()
                 while True:
                     self.process_pending()
@@ -200,7 +202,7 @@ class Listener:
                     last_seen=clock.monotonic()
                     if obj.get('type')=='pong' and obj.get('id')==ping: ping=None
                     self.handle(obj)
-            except (OSError,ValueError,websocket.WebSocketException): self.connection='disconnected'
+            except (OSError,ValueError,websocket.WebSocketException): self.set_connection('disconnected')
             finally:
                 if ws is not None:
                     try: ws.close(timeout=1)

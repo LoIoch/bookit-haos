@@ -105,6 +105,12 @@ Le moteur saute déjà la mise à jour du panier si la durée obtenue est exacte
 - Dépôt privé séparé ou canal équivalent, jeton spécifique de moindre privilège conservé uniquement sur HAOS, aucun identifiant, cookie, secret, code de réservation, capture HAR brute, e-mail ou historique nominatif publié. Redaction et contrôle strict des fichiers, durée de conservation limitée, journal local et interrupteur désactivé par défaut.
 - Étudier une solution de CI locale isolée si nécessaire, sans exécuter automatiquement du code modifié dans le module de production. Aucune intégration GitHub distante activée dans cette bêta.
 
+## Avancement du 21 décembre — beta.19
+
+- P0 IMAP : journal persistant, parseur MIME, rattrapage Gmail optionnel par UID en lecture seule et déduplication des deux sources implémentés. Validation sur la boîte réelle et deux confirmations simultanées encore nécessaire ; l'intégration HA reste en place.
+- P0 diagnostics : structure expurgée des échanges HTTP du moteur de réservation et réponse finale, empreintes des références explicites et historique mail exportable. Vérifier la présence d'un identifiant commun sur au moins deux réservations réelles ; aucun rapprochement par ID activé avant cette preuve.
+- Prochaine livraison indépendante : exception de place par date dans le calendrier. Puis captures réelles de gestion des réservations existantes et moteur transactionnel.
+
 ## Ordre de livraison proposé
 
 1. Diagnostic IMAP et tests de réceptions groupées ; choix du mécanisme de rattrapage, parsing interne et synchronisation (priorité immédiate).

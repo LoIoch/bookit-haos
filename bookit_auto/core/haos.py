@@ -6,12 +6,12 @@ import hashlib, json, os, secrets, time as clock, fcntl
 import requests
 from cryptography.fernet import Fernet, InvalidToken
 import base64
-import app, engine, diagnostic_bookit as diag, consent_page, reservation, session_store
+import app, engine, diagnostic_bookit as diag, consent_page, reservation, session_store, http_audit
 from university_auth import prepare_login, complete_login, is_signed_in, AuthError
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.18'
+VERSION = '1.0.0-beta.19'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -304,6 +304,7 @@ class PersistentEvents(list):
         self.root=root;self.retention=retention;self.now=now;self.live=live;self.started=clock.monotonic()
         self.path=root/'reports'/(now.strftime('%Y%m%dT%H%M%S')+'-'+secrets.token_hex(4)+'.json')
         self.deferred=[];self.finished_ms=None;self.processing_ms=0
+        self.audit_key=http_audit.installation_key(root)
     def document(self,complete):
         return {'version':VERSION,'mode':'schedule' if self.live else 'diagnostic','time':self.now.isoformat(),'complete':complete,'duration_ms':self.finished_ms if self.finished_ms is not None else round((clock.monotonic()-self.started)*1000),'checkpoint_ms':0,'checkpoint_count':0,'diagnostics_mode':'buffered_after_run','diagnostic_processing_ms':self.processing_ms,'events':list(self)}
     def write(self,complete):
@@ -311,17 +312,25 @@ class PersistentEvents(list):
         atomic(self.path,data);atomic(self.root/'last-report.json',data)
     def append(self,event):
         super().append({**event,'elapsed_ms':round((clock.monotonic()-self.started)*1000),'at':datetime.now(TZ).isoformat(timespec='milliseconds')})
-    def defer_api_exchange(self,build):
+    def defer_api_exchange(self,build,kind='api_exchange'):
         index=len(self)
-        self.append({'kind':'api_exchange','pending':True})
+        self.append({'kind':kind,'pending':True})
         self.deferred.append((index,build))
     def finish(self):
         started=clock.monotonic()
         self.finished_ms=round((started-self.started)*1000)
+        audit_budget=2*1024*1024
         for index,build in self.deferred:
             timestamp={k:self[index][k] for k in ('elapsed_ms','at')}
-            try:item=build() or {'kind':'api_exchange','capture_limit':'metadata_unavailable'}
-            except Exception:item={'kind':'api_exchange','capture_limit':'metadata_unavailable'}
+            kind=self[index]['kind']
+            try:item=build() or {'kind':kind,'capture_limit':'metadata_unavailable'}
+            except Exception:item={'kind':kind,'capture_limit':'metadata_unavailable'}
+            if kind=='http_exchange':
+                size=len(json.dumps(item,ensure_ascii=False,indent=2).encode())
+                if size>audit_budget:
+                    item={k:v for k,v in item.items() if k in ('kind','method','url','status','response_bytes')}
+                    item['capture_limit']='report_budget'
+                else:audit_budget-=size
             self[index]={**item,**timestamp}
         self.deferred.clear()
         self.processing_ms=round((clock.monotonic()-started)*1000)

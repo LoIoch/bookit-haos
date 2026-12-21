@@ -1,3 +1,11 @@
+# 1.0.0-beta.19
+
+- Rattrapage Gmail optionnel : lecture de la boîte centralisée en IMAP TLS, dossier sélectionné en lecture seule et `BODY.PEEK[]`, curseur durable UID/UIDVALIDITY, déduplication avec les événements Home Assistant. Récupération des messages des sept derniers jours concernant aujourd'hui ou plus tard. Configurer dans Réglages, sans modifier l'intégration HA actuelle.
+- Lecture des corps MIME des confirmations, annulations volontaires et annulations pour absence ; rapprochement exact existant, aucun alias obligatoire. Les liens d'annulation et les codes ne sont pas exportés.
+- Journal persistant des 3 000 dernières étapes IMAP (reçu/ignoré, doublons, attribution, traitement, erreurs et rattrapage), visible dans Diagnostics et exporté dans `mail-audit.json`.
+- Évidence HTTPS étendue aux échanges du moteur de réservation et SSO, y compris le POST final : méthode, URL expurgée, statut, structure des champs et réponses HTML/JSON, noms d'en-têtes et empreintes HMAC des références explicites. Aucun cookie, valeur d'authentification, lien d'action exploitable ou corps SSO brut dans les rapports. Budget explicite ; traitement après la tentative.
+- Aucun changement des transitions du moteur de réservation, de la fenêtre d'ouverture, ni des protections contre les soumissions multiples. Pas encore d'annulation/check-out piloté ni de corrélation automatique par ID : à valider sur de vraies réponses.
+
 # 1.0.0-beta.18
 
 - Ajustement des heures au premier/dernier créneau réellement proposé par une grille continue et sans ambiguïté, y compris les lignes occupées. Aucune réduction pour contourner une occupation.

@@ -3,6 +3,8 @@ from urllib.parse import urlsplit, urljoin
 import json
 from bs4 import BeautifulSoup
 import app
+import http_audit
+import requests
 from telemetry import filter_event, trace_response
 from university_auth import fields, Client, BASE, HTML_ACCEPT, AuthError, checked_url
 
@@ -104,6 +106,33 @@ def attach_trace(session, events):
             events.append({'test':'trace','result':'metadata_unavailable'})
         return r
     session.hooks['response'].append(hook)
+    original=session.request
+    budget=http_audit.MAX_RUN
+    def request(method,url,*args,**kwargs):
+        nonlocal budget
+        try:r=original(method,url,*args,**kwargs)
+        except requests.RequestException as exc:
+            try:events.append({'kind':'http_failure','method':method,'url':http_audit.url_evidence(url),'exception_type':type(exc).__name__})
+            except Exception:pass
+            raise
+        # The response is already downloaded. Keep references bounded in RAM;
+        # parsing/redaction only occurs after the critical operation.
+        try:
+            for exchange in [*r.history,r]:
+                if callable(getattr(events,'defer_api_exchange',None)):
+                    size=len(exchange.content) if not kwargs.get('stream') else None
+                    include=size is not None and size<=budget and size<=http_audit.MAX_BODY
+                    if include:
+                        budget-=size
+                        events.defer_api_exchange(lambda r=exchange:http_audit.response_evidence(r,events.audit_key,True),'http_exchange')
+                    else:
+                        events.append({'kind':'http_exchange','method':exchange.request.method,'url':http_audit.url_evidence(exchange.url),'status':exchange.status_code,'response_bytes':size,'capture_limit':'raw_memory_budget'})
+                else:
+                    events.append(http_audit.response_evidence(exchange,None,not kwargs.get('stream')))
+        except Exception:
+            events.append({'kind':'http_exchange','capture_limit':'metadata_unavailable'})
+        return r
+    session.request=request
 
 class MemoryClient(Client):
     def save(self):

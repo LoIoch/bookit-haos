@@ -64,7 +64,8 @@ class Store:
             c.executescript('''CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY, label TEXT NOT NULL, owner INTEGER NOT NULL, login TEXT NOT NULL UNIQUE, email TEXT UNIQUE, config BLOB NOT NULL);
             CREATE UNIQUE INDEX IF NOT EXISTS one_owner ON accounts(owner) WHERE owner=1;
             CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY, account TEXT REFERENCES accounts(id), payload BLOB NOT NULL, state TEXT NOT NULL DEFAULT 'pending', received TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-            CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);''')
+            CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS mail_audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL DEFAULT (STRFTIME('%Y-%m-%dT%H:%M:%fZ','now')), source TEXT NOT NULL, stage TEXT NOT NULL, ref TEXT, account TEXT, detail TEXT NOT NULL);''')
             if not c.execute('SELECT 1 FROM accounts WHERE owner=1').fetchone():
                 raw={**DEFAULT,**(legacy or {})}
                 if legacy and 'weekdays' in legacy and not any(k in legacy for k in configuration.DAY_KEYS):
@@ -131,15 +132,37 @@ class Store:
                 if c.execute('SELECT count(*) FROM accounts').fetchone()[0]>=MAX_ACCOUNTS:raise ValueError('account_limit')
                 ident=uuid.uuid4().hex;c.execute('INSERT INTO accounts VALUES (?,?,?,?,?,?)',(ident,label,0,login,email,self.encrypt(raw)))
         return ident
-    def enqueue(self,account,payload):
-        # Canonical semantic deduplication (encrypted payload, HMAC-like keyed digest).
+    def _audit(self,c,source,stage,ref=None,account=None,detail=None):
+        c.execute('INSERT INTO mail_audit(source,stage,ref,account,detail) VALUES(?,?,?,?,?)',(source,stage,ref,account,json.dumps(detail or {},ensure_ascii=False)))
+        c.execute('DELETE FROM mail_audit WHERE seq <= (SELECT max(seq)-3000 FROM mail_audit)')
+    def mail_audit(self,source,stage,ref=None,account=None,detail=None):
+        with self.connect() as c:self._audit(c,source,stage,ref,account,detail)
+    def mail_audit_rows(self,limit=3000):
+        with self.connect() as c:rows=c.execute('SELECT * FROM mail_audit ORDER BY seq DESC LIMIT ?',(limit,)).fetchall()
+        return [{**dict(r),'detail':json.loads(r['detail'])} for r in rows]
+    def enqueue(self,account,payload,source='unknown',reference=None,source_uid=None):
+        # Dedup across sources while preserving the original routing context and old IDs.
         import hmac
-        key=hmac.new(self.digest_key,json.dumps([account,payload],sort_keys=True,ensure_ascii=False).encode(),hashlib.sha256).hexdigest()
+        def digest(a,p):return hmac.new(self.digest_key,json.dumps([a,p],sort_keys=True,ensure_ascii=False).encode(),hashlib.sha256).hexdigest()
+        canonical={**payload}
+        if isinstance(canonical.get('library'),str):canonical['library']=' '.join(canonical['library'].casefold().replace('–','-').split())
+        key=digest(account,canonical)
         with self.connect() as c:
             c.execute('BEGIN IMMEDIATE')
-            if c.execute('SELECT 1 FROM inbox WHERE id=?',(key,)).fetchone():return False
+            candidates={key,digest(account,payload)}
+            # Legacy exact payloads remain deduplicated.
+            found=c.execute('SELECT id,account FROM inbox WHERE id IN ('+','.join('?' for _ in candidates)+')',tuple(candidates)).fetchone()
+            if found:
+                detail={'reference_fingerprint':reference} if reference else {}
+                if source_uid is not None:detail['uid']=source_uid
+                self._audit(c,source,'duplicate',found['id'],found['account'],detail)
+                return False
             if c.execute("SELECT count(*) FROM inbox WHERE state='pending'").fetchone()[0]>=500:raise ValueError('inbox_full')
-            c.execute('INSERT OR IGNORE INTO inbox(id,account,payload) VALUES(?,?,?)',(key,account,self.encrypt(payload)))
+            c.execute("INSERT INTO inbox(id,account,payload,received) VALUES(?,?,?,STRFTIME('%Y-%m-%d %H:%M:%f','now'))",(key,account,self.encrypt(payload)))
+            detail={k:payload[k] for k in ('kind','day','start','end','label','library') if k in payload}
+            if reference:detail['reference_fingerprint']=reference
+            if source_uid is not None:detail['uid']=source_uid
+            self._audit(c,source,'queued',key,account,detail)
             return True
     def pending(self,account):
         with self.connect() as c:
@@ -150,11 +173,18 @@ class Store:
         return [self.decrypt(r['payload']) for r in rows]
     def assign_mail(self,ident,account):
         with self.connect() as c:
-            return c.execute("UPDATE inbox SET account=? WHERE id=? AND account IS NULL AND state='pending'",(account,ident)).rowcount==1
+            changed=c.execute("UPDATE inbox SET account=? WHERE id=? AND account IS NULL AND state='pending'",(account,ident)).rowcount==1
+            if changed:self._audit(c,'router','assigned',ident,account)
+            return changed
     def unassigned_counts(self):
         with self.connect() as c:return dict(c.execute('SELECT state,count(*) FROM inbox WHERE account IS NULL GROUP BY state').fetchall())
     def finish_mail(self,ident,state):
-        with self.connect() as c:c.execute("UPDATE inbox SET state=?,received=STRFTIME('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(state,ident))
+        with self.connect() as c:
+            row=c.execute('SELECT account,state FROM inbox WHERE id=?',(ident,)).fetchone()
+            c.execute("UPDATE inbox SET state=?,received=STRFTIME('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(state,ident))
+            if row and row['state']!=state:self._audit(c,'reconcile',state,ident,row['account'])
+            elif row and state=='pending' and not c.execute("SELECT 1 FROM mail_audit WHERE ref=? AND stage='pending'",(ident,)).fetchone():
+                self._audit(c,'router' if row['account'] is None else 'reconcile','pending',ident,row['account'],{'reason':'exact_match_not_yet_verified'})
     def counts(self,account=None):
         with self.connect() as c:
             if account is None:return dict(c.execute('SELECT state,count(*) FROM inbox GROUP BY state').fetchall())
@@ -169,3 +199,17 @@ class Store:
         return r[0] if r else default
     def set_setting(self,key,value):
         with self.connect() as c:c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(key,value))
+
+    def mail_sync_config(self):
+        value=self.setting('mail_sync_config')
+        return self.decrypt(value.encode()) if value else {}
+    def set_mail_sync(self,enabled,email,password,folder):
+        old=self.mail_sync_config()
+        email=email.strip().casefold();folder=folder.strip()
+        password=password.replace(' ','') if password else (old.get('password','') if old.get('email')==email else '')
+        if enabled and (not EMAIL.fullmatch(email) or not email.endswith('@gmail.com') or not re.fullmatch(r'[A-Za-z0-9]{16}',password) or not re.fullmatch(r'[A-Za-z0-9 _/-]{1,80}',folder)):raise ValueError('invalid_mail_sync')
+        new={'enabled':enabled,'email':email,'password':password,'folder':folder}
+        with self.connect() as c:
+            c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('mail_sync_config',self.encrypt(new).decode()))
+            if any(old.get(k)!=new[k] for k in ('email','folder')):
+                c.execute("DELETE FROM settings WHERE key IN ('mail_sync_cursor','mail_sync_last_success')")

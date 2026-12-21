@@ -1,0 +1,140 @@
+"""Optional read-only catch-up for the same trusted Gmail label.
+HA events remain the fast path. No mailbox mutations; stable UID cursor.
+"""
+import email, imaplib, ssl, threading, re, json, sqlite3, hashlib, time
+from email.policy import default
+from email.utils import parseaddr
+from datetime import datetime, timedelta
+from html import unescape
+from bs4 import BeautifulSoup
+import mail_v1, mail_import, http_audit
+
+LIMIT=512*1024
+MONTHS='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
+
+def text_parts(msg):
+    if msg.get_content_disposition()=='attachment' or msg.get_content_type()=='message/rfc822':return
+    if msg.is_multipart():
+        for part in msg.iter_parts():yield from text_parts(part)
+    else:yield msg
+
+
+def parse_mime(raw,forwarded,catalogue,key):
+    msg=email.message_from_bytes(raw,policy=default)
+    sender=parseaddr(str(msg.get('From','')))[1].casefold()
+    if sender!='alerts@mail.libcal.com' and not forwarded:raise ValueError('wrong_sender')
+    subject=re.sub(r'^(?:(?:FW|FWD|TR)\s*:\s*)+','',str(msg.get('Subject','')),flags=re.I).casefold()
+    m=re.fullmatch(r'uliège library\s*[-–]\s*(.+)',subject)
+    if not m or m[1] not in mail_v1.SUBJECTS:raise ValueError('subject')
+    kind=mail_v1.SUBJECTS[m[1]]
+    parts=[];refs=set()
+    # Ignore attached messages and files; inspect the actual text/html alternatives.
+    for part in text_parts(msg):
+        if part.get_content_maintype()!='text' or part.get_content_disposition()=='attachment' or part.get_content_type() not in ('text/plain','text/html'):continue
+        value=part.get_content()
+        if not isinstance(value,str):continue
+        soup=BeautifulSoup(value,'html.parser') if part.get_content_type()=='text/html' or '<html' in value.lower() else None
+        if soup:
+            parts.append(soup.get_text(' ',strip=True))
+            for link in soup.select('a[href]'):
+                target=http_audit.url_evidence(link['href'],key)
+                if target.get('reservation_reference_fingerprint'):refs.add(target['reservation_reference_fingerprint'])
+        else:
+            parts.append(value)
+            for url in re.findall(r'https://bookit\.lib\.uliege\.be/equipment/cancel\?id=[A-Za-z0-9_-]+',value):
+                fp=http_audit.url_evidence(url,key).get('reservation_reference_fingerprint')
+                if fp:refs.add(fp)
+    payloads=[]
+    for part in parts:
+        text=' '.join(unescape(part).split())
+        hours=list(mail_v1.HOURS.finditer(text))
+        if len(hours)!=1:continue
+        hour=hours[0]
+        if kind in ('confirmation','no_show'):
+            site=re.search(r'Lieu\s*:\s*(.*?)\s*Heure et jour\s*:',text,re.I)
+            if not site:continue
+            section=site[1]
+            names=[v['name'] for v in catalogue.values() if mail_v1.normalized(section).startswith(mail_v1.normalized(v['name'])+' ') or mail_v1.normalized(section).startswith(mail_v1.normalized(v['name'])+',') or mail_v1.normalized(section)==mail_v1.normalized(v['name'])]
+        else:
+            section=text[max(0,hour.start()-90):hour.start()]
+            names=[v['name'] for v in catalogue.values() if mail_v1.normalized(v['name']) in mail_v1.normalized(text)]
+        labels=set(mail_import.LABEL.findall(section))
+        if len(labels)!=1 or len(names)!=1:continue
+        codes=set(re.findall(r'Code de check-in/check-out\s*:\s*([A-Z0-9]{3,8})\b',text))
+        if kind=='confirmation' and len(codes)!=1:continue
+        try:
+            _,payload=mail_v1.parse({'initial':True,'folder':'bookit','subject':str(msg.get('Subject','')),'custom':{'library':names[0],'place':next(iter(labels)),'horaire':hour[0],'code':next(iter(codes),'')}},'')
+        except (ValueError,TypeError,KeyError):continue
+        if payload not in payloads:payloads.append(payload)
+    if len(payloads)!=1 or len(refs)>1:raise ValueError('ambiguous_content')
+    return payloads[0],next(iter(refs),None)
+
+def require(result):
+    status,data=result
+    if status!='OK':raise imaplib.IMAP4.error('imap_command_failed')
+    return data
+
+def sync_once(store,config,client_factory=imaplib.IMAP4_SSL,now=None):
+    now=now or datetime.now(mail_import.TZ)
+    if not re.fullmatch(r'[A-Za-z0-9 _/-]{1,80}',config['folder']):raise ValueError('invalid_folder')
+    identity=hashlib.sha256((config['email']+'\0'+config['folder']).encode()).hexdigest()
+    old=json.loads(store.setting('mail_sync_cursor','{}'))
+    with client_factory('imap.gmail.com',993,ssl_context=ssl.create_default_context(),timeout=12) as client:
+        require(client.login(config['email'],config['password']))
+        require(client.select('"'+config['folder']+'"',readonly=True))
+        _,values=client.response('UIDVALIDITY')
+        if not values or not values[0] or not re.fullmatch(rb'[0-9]+',values[0]):raise ValueError('uidvalidity')
+        valid=values[0].decode()
+        last=int(old.get('uid',0)) if old.get('identity')==identity and old.get('validity')==valid else 0
+        since=now.date()-timedelta(days=7)
+        data=require(client.uid('SEARCH',None,'SINCE',f'{since.day:02d}-{MONTHS[since.month-1]}-{since.year}'))
+        uids=sorted({int(u) for u in (data[0] or b'').split() if int(u)>last})
+        scanned=0;started=time.monotonic()
+        for uid in uids[:30]:
+            if store.mail_sync_config()!=config:break
+            if time.monotonic()-started>45:break
+            if now is not None and now.hour==20 and now.minute>=58:break
+            sizes=require(client.uid('FETCH',str(uid),'(RFC822.SIZE)'))
+            size_match=re.search(rb'RFC822.SIZE (\d+)',b' '.join(x for x in sizes if isinstance(x,bytes)))
+            if not size_match:raise ValueError('message_size')
+            if int(size_match[1])>LIMIT:
+                store.mail_audit('gmail_sync','ignored',detail={'reason':'message_too_large','uid':uid})
+            else:
+                fetched=require(client.uid('FETCH',str(uid),'(BODY.PEEK[])'))
+                raw=next((x[1] for x in fetched if isinstance(x,tuple) and isinstance(x[1],bytes)),None)
+                if raw is None:raise ValueError('missing_message')
+                if len(raw)>LIMIT:raise ValueError('message_size')
+                try:
+                    payload,reference=parse_mime(raw,store.setting('imap_forwarded')=='on',store.catalogue(),http_audit.installation_key(store.root))
+                except (ValueError,TypeError,KeyError,LookupError) as exc:
+                    reason=str(exc) if str(exc) in ('subject','wrong_sender','ambiguous_content') else 'invalid_mime'
+                    store.mail_audit('gmail_sync','ignored',detail={'reason':reason,'uid':uid})
+                else:
+                    if payload['day']<now.date().isoformat():
+                        store.mail_audit('gmail_sync','ignored',detail={'reason':'past_reservation','uid':uid})
+                    else:store.enqueue('owner' if len(store.list())==1 else None,payload,source='gmail_sync',reference=reference,source_uid=uid)
+            store.set_setting('mail_sync_cursor',json.dumps({'identity':identity,'validity':valid,'uid':uid}))
+            scanned+=1
+        if scanned or not store.setting('mail_sync_last_success'):
+            store.mail_audit('gmail_sync','scan_complete',detail={'messages':scanned})
+        store.set_setting('mail_sync_last_success',now.isoformat())
+        return scanned
+
+def start(store,stop):
+    def run():
+        failures=0
+        while not stop.is_set():
+            try:
+                config=store.mail_sync_config()
+                now=datetime.now(mail_import.TZ)
+                # Keep the optional connection away from the booking opening.
+                if config.get('enabled') and not (now.hour==20 and now.minute>=57 or now.hour==21 and now.minute<1):
+                    sync_once(store,config,now=now)
+                    if failures:store.mail_audit('gmail_sync','recovered')
+                    failures=0
+            except (OSError,ValueError,TypeError,KeyError,imaplib.IMAP4.error,sqlite3.Error,ssl.SSLError) as exc:
+                failures+=1
+                try:store.mail_audit('gmail_sync','error',detail={'exception_type':type(exc).__name__})
+                except (OSError,sqlite3.Error):pass
+            stop.wait(min(600,60*max(1,failures)))
+    threading.Thread(target=run,name='bookit-gmail-sync',daemon=True).start()

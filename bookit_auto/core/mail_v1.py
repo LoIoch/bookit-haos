@@ -38,9 +38,15 @@ def parse(data,entry):
 class Listener(mail_import.Listener):
     def __init__(self,store,entry=None):
         super().__init__(store.root,None,entry or '');self.store_db=store;self.live_config=entry is None;self.router_wake=threading.Event()
+    def set_connection(self,state):
+        previous=self.connection
+        super().set_connection(state)
+        if previous!=state:
+            try:self.store_db.mail_audit('ha_event','connection',detail={'state':state})
+            except (OSError,sqlite3.Error):pass
     def process_pending(self):pass # common inbox is routed by a separate thread
     def route_pending(self):
-        if self.live_config and not self.store_db.imap_enabled():return
+        if self.live_config and not self.store_db.imap_enabled() and not self.store_db.mail_sync_config().get('enabled'):return
         for mid,msg in self.store_db.pending(None)[:3]:
             account,state=match_account(self.store_db,msg)
             if account:self.store_db.assign_mail(mid,account)
@@ -78,12 +84,14 @@ class Listener(mail_import.Listener):
                 # but the alias is never used to choose the account.
                 if not trusted and not (entry and email and any(a['email']==email for a in rows)):raise ValueError('wrong_sender')
             account='owner' if len(rows)==1 else None
-            if self.store_db.enqueue(account,payload):self.count+=1;self.last='queued';self.router_wake.set()
+            if self.store_db.enqueue(account,payload,source='ha_event'):self.count+=1;self.last='queued';self.router_wake.set()
             else:self.last='duplicate'
         except (ValueError,TypeError,KeyError,OverflowError,OSError,sqlite3.Error) as exc:
             self.last='ignored_or_error'
             known={'disabled','entry_required_multi','invalid_event','wrong_entry','invalid_multi_message','wrong_folder','not_initial','wrong_subject','wrong_sender','invalid_confirmation','unmapped_account','inbox_full'}
             self.reason=str(exc) if isinstance(exc,ValueError) and str(exc) in known else 'local_error'
+            try:self.store_db.mail_audit('ha_event','ignored',detail={'reason':self.reason})
+            except (OSError,sqlite3.Error):pass
 
 
 def normalized(s):return ' '.join(s.casefold().replace('–','-').split())

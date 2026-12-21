@@ -35,7 +35,21 @@ def imap_panel(store,coord,ident):
     result={'queued':'Ajouté à la file','duplicate':'Doublon ignoré','ignored_or_error':'Ignoré ou erreur','waiting':'En attente'}.get(status.get('mail_result'),'—')
     reasons={'disabled':'Import désactivé','entry_required_multi':'Identifiant requis en multi-compte','wrong_entry':'Autre intégration','wrong_folder':'Autre dossier','not_initial':'Événement déjà connu','wrong_subject':'Sujet non Bookit','wrong_sender':'Expéditeur non reconnu','invalid_confirmation':'Template ou confirmation invalide','invalid_multi_message':'Format multi-compte invalide','unmapped_account':'Alias sans compte','inbox_full':'File pleine','local_error':'Erreur locale','invalid_event':'Événement invalide'}
     last=status.get('mail_last_at') or '—';reason=reasons.get(status.get('mail_reason'),'—')
-    return '<article><h2>Import automatique IMAP</h2><p><strong>'+e(connection)+'</strong> · '+e('filtre par identifiant' if entry else 'sans identifiant · rapprochement par réservation')+'</p><div class="fields"><p>Dernier événement : '+e(last)+'</p><p>Dernier résultat : '+e(result)+'</p><p>Motif : '+e(reason)+'</p><p>Événements depuis le démarrage : '+e(status.get('mail_received',0))+'</p><p>Ajoutés depuis le démarrage : '+e(status.get('mail_count',0))+'</p><p>Messages traités (compte) : '+e(counts.get('applied',0))+'</p><p>En attente : '+e(counts.get('pending',0))+'</p><p>À vérifier : '+e(counts.get('review',0))+'</p><p>Non attribués (tous comptes) : '+e(common.get('pending',0))+'</p><p>Ambigus / à vérifier (tous comptes) : '+e(common.get('review',0))+'</p></div><p class="muted">Compteurs de réception globaux ; file persistante du compte sélectionné. Les événements manqués pendant un arrêt ne sont pas rejoués.</p></article>'
+    return '<article><h2>Import automatique IMAP</h2><p><strong>'+e(connection)+'</strong> · '+e('filtre par identifiant' if entry else 'sans identifiant · rapprochement par réservation')+'</p><div class="fields"><p>Dernier événement : '+e(last)+'</p><p>Dernier résultat : '+e(result)+'</p><p>Motif : '+e(reason)+'</p><p>Événements depuis le démarrage : '+e(status.get('mail_received',0))+'</p><p>Ajoutés depuis le démarrage : '+e(status.get('mail_count',0))+'</p><p>Messages traités (compte) : '+e(counts.get('applied',0))+'</p><p>En attente : '+e(counts.get('pending',0))+'</p><p>À vérifier : '+e(counts.get('review',0))+'</p><p>Non attribués (tous comptes) : '+e(common.get('pending',0))+'</p><p>Ambigus / à vérifier (tous comptes) : '+e(common.get('review',0))+'</p></div><p class="muted">Compteurs de réception globaux ; file persistante du compte sélectionné. Les événements Home Assistant manqués ne sont pas rejoués par Home Assistant. Le rattrapage Gmail est optionnel.</p></article>'
+
+def mail_audit_panel(store,items):
+    config=store.mail_sync_config()
+    rows=store.mail_audit_rows(50)
+    names={a['id']:a['label'] for a in items}
+    stages={'queued':'Ajouté à la file','duplicate':'Doublon reconnu','assigned':'Compte identifié','applied':'Appliqué','review':'À vérifier','ignored':'Ignoré','scan_complete':'Lecture terminée','connection':'État de la connexion','pending':'Rapprochement en attente','error':'Erreur de lecture','recovered':'Connexion rétablie'}
+    sources={'ha_event':'Home Assistant','gmail_sync':'Gmail · rattrapage','router':'Attribution','reconcile':'Traitement'}
+    parts=['<article><h2>Historique IMAP · tous les comptes</h2><p>Rattrapage Gmail : <strong>'+('Actif' if config.get('enabled') else 'Désactivé')+'</strong> · dernière lecture réussie : '+e(store.setting('mail_sync_last_success','—'))+'</p><details><summary>Dernières étapes ('+e(len(rows))+')</summary>']
+    for row in rows:
+        d=row['detail'];description=' · '.join(str(d[k]) for k in ('kind','day','start','end','label','reason','exception_type','messages','uid','state') if k in d)
+        parts.append('<div class="line"><div><strong>'+e(stages.get(row['stage'],row['stage']))+' · '+e(sources.get(row['source'],row['source']))+'</strong><p>'+e(row['at'])+' · '+e(names.get(row['account'],'—'))+'</p><small>'+e(description)+('</small><small>Réf. '+e(row['ref'][:12]) if row['ref'] else '')+'</small></div></div>')
+    if not rows:parts.append('<p>Aucun événement enregistré depuis cette mise à jour.</p>')
+    parts.append('</details><p class="muted">Les 3 000 dernières étapes sont conservées et exportées dans le ZIP, sans corps de mail ni code.</p></article>')
+    return ''.join(parts)
 
 def incidents_panel(store,items,ident,now,compact=False,csrf=None):
     rows=[]
@@ -347,6 +361,8 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
         for lid,site in store.catalogue().items():parts.append('<div class="line"><strong>'+e(site['name'])+'</strong><small>lid '+e(lid)+' · '+e(site['latitude'])+', '+e(site['longitude'])+' · rayon '+e(site['radius'])+' m</small></div>')
         parts.append(form(csrf,'library',ident)+field('lid','Identifiant Bookit',extra='required')+field('name','Nom exact dans les e-mails',extra='required')+'<div class="fields">'+field('lat','Latitude du site',kind='number',extra='step="any" required')+field('lon','Longitude du site',kind='number',extra='step="any" required')+field('radius','Rayon (m)',120,'number','min="25" max="500" required')+'</div><button>Ajouter / mettre à jour</button></form></article>')
         parts.append('<article><h2>Boîte centralisée & MQTT</h2>'+form(csrf,'settings',ident)+switch('imap_enabled','Activer l’import IMAP',store.imap_enabled())+field('entry','Identifiant IMAP (facultatif)',store.setting('imap_entry'))+switch('imap_forwarded','Autoriser les mails transférés du dossier bookit de confiance',store.setting('imap_forwarded')=='on')+switch('mqtt','Publier les capteurs MQTT',store.setting('mqtt')=='on')+'<p class="muted">Une seule boîte, attribution par date, lieu, place et horaires. Aucun alias requis. Autoriser les transferts uniquement si le dossier bookit est alimenté par des règles de confiance. Réglages appliqués sans redémarrage.</p><button>Enregistrer</button></form></article>')
+        sync=store.mail_sync_config()
+        parts.append('<article><h2>Rattrapage Gmail (facultatif)</h2><p class="muted">Conserve les événements Home Assistant et vérifie les messages du même dossier en lecture seule, toutes les minutes. Utile si plusieurs mails arrivent ensemble ou après un redémarrage. Uniquement Gmail avec mot de passe d’application ; aucun message déplacé, supprimé ou marqué comme lu.</p>'+form(csrf,'mail_sync',ident)+switch('enabled','Activer le rattrapage',sync.get('enabled'))+field('email','Adresse Gmail',sync.get('email',''),'email')+field('folder','Dossier IMAP exact',sync.get('folder','Bookit'))+field('password','Mot de passe d’application Gmail (vide = conserver)',kind='password',extra='autocomplete="new-password"')+'<button>Enregistrer</button></form></article>')
     else:
         parts.append(header('Diagnostics','Rapports et temps de réponse — aucune donnée de session.'))
         parts.append(watch_diagnostics(ident,root,now))
@@ -354,6 +370,7 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
         parts.append(incidents_panel(store,items,ident,now,csrf=csrf))
         parts.append('<article><h2>Exporter les diagnostics</h2><p>Tous les rapports conservés de tous les comptes, séparés par compte dans une seule archive. Ni identifiants de connexion, ni fichiers de codes, ni sessions.</p><a class="button secondary" href="./?export=reports">Télécharger tous les diagnostics (ZIP)</a></article>')
         parts.append(imap_panel(store,coord,ident))
+        parts.append(mail_audit_panel(store,items))
         parts.append('<article><details><summary><strong>Historique des rapports · compte sélectionné</strong></summary>')
         for p in sorted((root/'reports').glob('*.json'),reverse=True)[:30]:
             if not report_web.valid_report_name(p.name):continue
@@ -428,6 +445,8 @@ def mutate(store,coord,f):
                 except ValueError:continue
                 recovery.cancel_changed(store.root_for(account['id']),cfg,now)
         return ident,'settings'
+    if action=='mail_sync':
+        store.set_mail_sync(f.get('enabled')=='1',f.get('email',''),f.get('password',''),f.get('folder','Bookit'));return ident,'settings'
     if action=='settings':
         entry=f.get('entry','').strip()
         if entry and not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',entry):raise ValueError('entry')
@@ -552,6 +571,8 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                     return self.reply(303,location=url(f.get('account','owner'),'planning',day=f['date'],notice=code)+'#calendar')
                 if 'f' in locals() and f.get('action') in ('incident_dismiss','incidents_dismiss_all'):
                     return self.reply(303,location=url(f.get('account','owner'),'home' if f.get('return_tab')=='home' else 'diagnostics',notice='error'))
+                if 'f' in locals() and f.get('action')=='mail_sync':
+                    return self.reply(303,location=url(f.get('account','owner'),'settings',notice='error'))
                 if 'f' in locals() and f.get('action')=='seats':
                     code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('invalid_favorites','duplicate_seats','invalid_seat_url','duplicate_primary') else 'error'
                     return self.reply(303,location=url(f.get('account','owner'),'places',notice=code))

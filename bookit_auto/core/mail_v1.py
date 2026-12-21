@@ -6,7 +6,7 @@ from email.utils import parseaddr
 from datetime import datetime,date,time
 from html import unescape
 from dataclasses import asdict
-import mail_import, booking_history, libraries
+import mail_import, booking_history, libraries, reservation_actions
 from persistence import atomic,exists
 
 SUBJECTS={'réservation effectuée':'confirmation','réservation annulée':'no_show',"annulation d'une réservation":'cancellation'}
@@ -116,6 +116,13 @@ def exact_candidates(root,msg,catalogue,resolve=None,labels=None):
     if msg['kind']=='confirmation':
         # Known codes distinguish successive versions. Never transfer an old code
         # to a new version, and never guess between several code-less attempts.
+        linked=[];unlinked=[]
+        for r in candidates:
+            ref=reservation_actions.read_reference(root,r) if msg.get('cancel_ref') else None
+            if ref:
+                if ref['token']==msg['cancel_ref'] and (not ref.get('official_id') or not msg.get('official_id') or ref['official_id']==msg['official_id']):linked.append(r)
+            else:unlinked.append(r)
+        candidates=linked or unlinked
         known=[r for r in candidates if r['checkin_code']==msg['code']]
         if known:candidates=known
         else:candidates=[r for r in candidates if not r['checkin_code']]
@@ -124,12 +131,18 @@ def exact_candidates(root,msg,catalogue,resolve=None,labels=None):
 def match_account(store,msg,resolve=None,today=None):
     """Only a unique exact reservation version may receive an anonymous message."""
     today=today or datetime.now(mail_import.TZ).date().isoformat()
-    catalogue=store.catalogue();matches=[];unknown=False;labels={}
+    catalogue=store.catalogue();matches=[];linked=[];unknown=False;labels={}
     for a in store.list():
         ident=a['id'];root=store.root_for(ident)
         rows,uncertain,_=exact_candidates(root,msg,catalogue,resolve,labels)
         unknown=unknown or uncertain
         matches.extend([ident]*len(rows))
+        if msg.get('cancel_ref'):
+            for r in rows:
+                ref=reservation_actions.read_reference(root,r)
+                if ref and ref['token']==msg['cancel_ref'] and (not ref.get('official_id') or not msg.get('official_id') or ref['official_id']==msg['official_id']):linked.append(ident)
+    if len(linked)==1:return linked[0],'pending'
+    if len(linked)>1:return None,'review'
     if len(matches)>1:return None,'review'
     if len(matches)==1 and not unknown:return matches[0],'pending'
     return None,'review' if msg['day']<today else 'pending'
@@ -149,6 +162,7 @@ def reconcile(root,msg,resolve=None,catalogue=None):
     if not old and not atomic(path,msg['code'].encode(),exclusive=True):return 'review'
     if row['state']=='submitted_or_unknown':
         record=booking_history.booking_path(root,row);r=json.loads(record.read_text());r['state']='confirmed';atomic(record,json.dumps(r).encode())
+    if msg.get('cancel_ref') and not reservation_actions.save_reference(root,row,msg):return 'review'
     return 'applied'
 
 # New location resolver: match the actual official seat page and exact location ID.

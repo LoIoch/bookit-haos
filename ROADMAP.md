@@ -1,12 +1,12 @@
 # Bookit Auto — feuille de route
 
-Mise à jour : 21 décembre 2026 · base logicielle : 1.0.0-beta.20.
+Mise à jour : 21 décembre 2026 · base logicielle : 1.0.0-beta.21.
 
 Le calendrier reste le point d'entrée unique. Les réservations doivent correspondre à un besoin réel du titulaire, avec son accord. Bookit reste seul décisionnaire des disponibilités, quotas, délais et confirmations. Une soumission incertaine ne doit pas être rejouée automatiquement par sa propre opération ; une nouvelle demande explicite reste possible, indépendamment de la date. Toute présence déclarée doit être effective.
 
-## État actuel (beta.20)
+## État actuel (beta.21)
 
-- Beta.20 : suppression du verrou de date et du délai local d'une minute entre demandes terminées. Identité locale indépendante pour chaque soumission, historique et codes existants préservés ; rapprochement mail par version, en cas d'ambiguïté aucune attribution arbitraire. Le coordinateur arbitre les conflits prévisibles avant lancement et journalise chaque intention pour ne pas la répéter à chaque tick. Les nouvelles demandes peuvent entrer sur une date déjà réservée ou incertaine, sans annulation implicite. La confirmation finale et les limites restent du ressort de Bookit. Le moteur d'annulation/check-out et l'identité officielle restent à faire.
+- Beta.20 : suppression du verrou de date et du délai local d'une minute entre demandes terminées. Identité locale indépendante pour chaque soumission, historique et codes existants préservés ; rapprochement mail par version, en cas d'ambiguïté aucune attribution arbitraire. Le coordinateur arbitre les conflits prévisibles avant lancement et journalise chaque intention pour ne pas la répéter à chaque tick. Les nouvelles demandes peuvent entrer sur une date déjà réservée ou incertaine, sans annulation implicite. La confirmation finale et les limites restent du ressort de Bookit. Le modèle de référence officielle et l'annulation individuelle sont complétés en beta.21 pour les cas vérifiés ; le check-out et remplacement restent à faire.
 
 - Multi-comptes, démarrage à la seconde, quatre travailleurs maximum, priorité et protection locale des places principales distinctes ; favoris de secours testés dans l'ordre. Préparation de la place principale et de l'authentification avant l'ouverture.
 - Reprises bornées en préparation (2 et 4 s), puis cycles complets persistants (+30 et +60 s, fenêtre de décision de 5 min), nouvelles grilles ; distinction occupée / en attente / non vérifiée / anomalie. Un panier précédent peut expliquer une occupation, sans que cela prouve sa détention. Pas de rejeu d'une confirmation incertaine ni de dépassement des limites du serveur.
@@ -44,6 +44,14 @@ Le calendrier reste le point d'entrée unique. Les réservations doivent corresp
 - Ajouter un champ compact « Place(s) pour ce jour », prérempli par les favoris du compte, avec ordre de préférence, IDs/liens, sélection des groupes/plans lorsque disponibles. Afficher la place principale du jour sur la journée sélectionnée ; bouton « Rétablir les favoris habituels ». Aucun changement de la semaine habituelle, des autres dates ou des autres comptes.
 - Appliquer l'exception de date aux réservations récurrentes et aux reprises, même après redémarrage ; utiliser la liste explicitement choisie pour la réservation immédiate et la surveillance. Valider les conflits locaux de place principale et de créneaux entre comptes, ainsi que l'ordre de secours. Conserver les horaires saisis. Ne pas modifier une opération en cours ni une réservation réelle existante.
 - Distinguer clairement ce réglage d'une intention future du bouton « Modifier la réservation » sur une réservation déjà confirmée (étape suivante). Cette exception locale ne nécessite pas les nouvelles captures réseau.
+
+## Avancement du 21 décembre — beta.21
+
+- Deux parcours d’annulation réels observés : GET de la page du lien de confirmation, présence d'un ID officiel dans la carte de réservation, POST individuel avec référence et ID ; variante « annuler tout » observée mais volontairement non implémentée. Succès métier JSON explicite sur les deux réponses.
+- Trois créations capturées : aucune référence de lien ni UID numérique de réservation retrouvé dans leur réponse finale ou leurs requêtes de préparation ; les IDs du panier ne sont pas l’ID officiel. Les trois confirmations MIME contiennent un UID `LibCal-Equipment-…` dans l’ICS, et les deux UID vérifiables correspondent aux deux pages d'annulation. Les deux mails d’annulation ne contiennent ni lien ni UID officiel.
+- Les cinq mails ont été analysés hors ligne avec le parseur direct. Références chiffrées par réservation, déduplication enrichissable, rattrapage unique des sept derniers jours. Annulation individuelle explicite depuis le calendrier avant début, avec pré-vérification du créneau et de l’ID lorsqu’il est connu ; aucune requête réelle envoyée pendant les tests. 308 tests unitaires hors ligne.
+- Le HAR commence sur `/r/new` avec `Referer: /r/checkout` : la navigation après le check-out est visible, mais la requête de présence et son résultat ne sont pas présents. Refaire la capture en activant **Conserver le journal / Preserve log** avant l’ouverture de la page et le check-out. La route `/ajax/equipment/checkout` est la confirmation de création, pas la libération d’une place.
+- À compléter : validation HAOS des références/annulation, check-out réel, exceptions de places par date, puis remplacement transactionnel avec consentement. Les archives privées de capture ne doivent pas être publiées (elles contiennent des données de connexion et liens d'action).
 
 ## P0 — Modèle de réservation et annulation/check-out réels
 

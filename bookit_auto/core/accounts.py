@@ -144,17 +144,29 @@ class Store:
         # Dedup across sources while preserving the original routing context and old IDs.
         import hmac
         def digest(a,p):return hmac.new(self.digest_key,json.dumps([a,p],sort_keys=True,ensure_ascii=False).encode(),hashlib.sha256).hexdigest()
-        canonical={**payload}
+        canonical={k:v for k,v in payload.items() if k not in ('cancel_ref','official_id')}
         if isinstance(canonical.get('library'),str):canonical['library']=' '.join(canonical['library'].casefold().replace('–','-').split())
         key=digest(account,canonical)
         with self.connect() as c:
             c.execute('BEGIN IMMEDIATE')
-            candidates={key,digest(account,payload)}
+            candidates={key,digest(account,{k:v for k,v in payload.items() if k not in ('cancel_ref','official_id')})}
             # Legacy exact payloads remain deduplicated.
-            found=c.execute('SELECT id,account FROM inbox WHERE id IN ('+','.join('?' for _ in candidates)+')',tuple(candidates)).fetchone()
+            found=c.execute('SELECT id,account,payload,state FROM inbox WHERE id IN ('+','.join('?' for _ in candidates)+')',tuple(candidates)).fetchone()
             if found:
                 detail={'reference_fingerprint':reference} if reference else {}
                 if source_uid is not None:detail['uid']=source_uid
+                stored=self.decrypt(found['payload'])
+                token=payload.get('cancel_ref')
+                identity=payload.get('official_id')
+                if token and stored.get('cancel_ref') and token!=stored['cancel_ref'] or identity and stored.get('official_id') and identity!=stored['official_id']:
+                    self._audit(c,source,'reference_conflict',found['id'],found['account'],detail)
+                    return False
+                if token and not stored.get('cancel_ref') or identity and not stored.get('official_id'):
+                    if token:stored['cancel_ref']=token
+                    if identity:stored['official_id']=identity
+                    c.execute("UPDATE inbox SET payload=?,state='pending' WHERE id=?",(self.encrypt(stored),found['id']))
+                    self._audit(c,source,'reference_enriched',found['id'],found['account'],detail)
+                    return True
                 self._audit(c,source,'duplicate',found['id'],found['account'],detail)
                 return False
             if c.execute("SELECT count(*) FROM inbox WHERE state='pending'").fetchone()[0]>=500:raise ValueError('inbox_full')

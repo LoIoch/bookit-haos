@@ -4,10 +4,10 @@ HA events remain the fast path. No mailbox mutations; stable UID cursor.
 import email, imaplib, ssl, threading, re, json, sqlite3, hashlib, time
 from email.policy import default
 from email.utils import parseaddr
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from html import unescape
 from bs4 import BeautifulSoup
-import mail_v1, mail_import, http_audit
+import mail_v1, mail_import, http_audit, reservation_actions
 
 LIMIT=512*1024
 MONTHS='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
@@ -19,6 +19,28 @@ def text_parts(msg):
     else:yield msg
 
 
+def calendar_identity(msg,payload,token):
+    """The attached ICS exposes LibCal-Equipment-<numeric ID>, not the cart ID."""
+    ids=set()
+    for part in msg.walk():
+        if part.get_content_type()!='text/calendar':continue
+        value=part.get_content()
+        if not isinstance(value,str) or len(value)>65536:continue
+        text=re.sub(r'\r?\n[ \t]','',value)
+        refs=set(re.findall(r'https://bookit\.lib\.uliege\.be/equipment/cancel\?id=([a-f0-9]{12})(?![a-zA-Z0-9_-])',text))
+        uid=re.findall(r'(?m)^UID:LibCal-Equipment-([1-9][0-9]{0,15})\r?$',text)
+        if refs!={token} or len(uid)!=1:continue
+        try:
+            dates=[]
+            for field in ('DTSTART','DTEND'):
+                matches=re.findall(r'(?m)^'+field+r':([0-9]{8}T[0-9]{6}Z)\r?$',text)
+                if len(matches)!=1:raise ValueError('calendar_time')
+                dates.append(datetime.strptime(matches[0],'%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc).astimezone(mail_import.TZ))
+            if dates[0].date().isoformat()==dates[1].date().isoformat()==payload['day'] and (dates[0].strftime('%H:%M'),dates[1].strftime('%H:%M'))==(payload['start'],payload['end']):ids.add(uid[0])
+        except ValueError:continue
+    if len(ids)>1:raise ValueError('ambiguous_content')
+    return next(iter(ids),None)
+
 def parse_mime(raw,forwarded,catalogue,key):
     msg=email.message_from_bytes(raw,policy=default)
     sender=parseaddr(str(msg.get('From','')))[1].casefold()
@@ -27,7 +49,7 @@ def parse_mime(raw,forwarded,catalogue,key):
     m=re.fullmatch(r'uliège library\s*[-–]\s*(.+)',subject)
     if not m or m[1] not in mail_v1.SUBJECTS:raise ValueError('subject')
     kind=mail_v1.SUBJECTS[m[1]]
-    parts=[];refs=set()
+    parts=[];refs=set();tokens=set()
     # Ignore attached messages and files; inspect the actual text/html alternatives.
     for part in text_parts(msg):
         if part.get_content_maintype()!='text' or part.get_content_disposition()=='attachment' or part.get_content_type() not in ('text/plain','text/html'):continue
@@ -37,11 +59,15 @@ def parse_mime(raw,forwarded,catalogue,key):
         if soup:
             parts.append(soup.get_text(' ',strip=True))
             for link in soup.select('a[href]'):
+                token=reservation_actions.token_from_url(link['href'])
+                if token:tokens.add(token)
                 target=http_audit.url_evidence(link['href'],key)
                 if target.get('reservation_reference_fingerprint'):refs.add(target['reservation_reference_fingerprint'])
         else:
             parts.append(value)
             for url in re.findall(r'https://bookit\.lib\.uliege\.be/equipment/cancel\?id=[A-Za-z0-9_-]+',value):
+                token=reservation_actions.token_from_url(url)
+                if token:tokens.add(token)
                 fp=http_audit.url_evidence(url,key).get('reservation_reference_fingerprint')
                 if fp:refs.add(fp)
     payloads=[]
@@ -66,8 +92,13 @@ def parse_mime(raw,forwarded,catalogue,key):
             _,payload=mail_v1.parse({'initial':True,'folder':'bookit','subject':str(msg.get('Subject','')),'custom':{'library':names[0],'place':next(iter(labels)),'horaire':hour[0],'code':next(iter(codes),'')}},'')
         except (ValueError,TypeError,KeyError):continue
         if payload not in payloads:payloads.append(payload)
-    if len(payloads)!=1 or len(refs)>1:raise ValueError('ambiguous_content')
-    return payloads[0],next(iter(refs),None)
+    if len(payloads)!=1 or len(refs)>1 or len(tokens)>1:raise ValueError('ambiguous_content')
+    payload=payloads[0]
+    if kind=='confirmation' and len(tokens)==1:
+        payload['cancel_ref']=next(iter(tokens))
+        identity=calendar_identity(msg,payload,payload['cancel_ref'])
+        if identity:payload['official_id']=identity
+    return payload,next(iter(refs),None)
 
 def require(result):
     status,data=result
@@ -85,7 +116,7 @@ def sync_once(store,config,client_factory=imaplib.IMAP4_SSL,now=None):
         _,values=client.response('UIDVALIDITY')
         if not values or not values[0] or not re.fullmatch(rb'[0-9]+',values[0]):raise ValueError('uidvalidity')
         valid=values[0].decode()
-        last=int(old.get('uid',0)) if old.get('identity')==identity and old.get('validity')==valid else 0
+        last=int(old.get('uid',0)) if old.get('identity')==identity and old.get('validity')==valid and old.get('reference_schema')==1 else 0
         since=now.date()-timedelta(days=7)
         data=require(client.uid('SEARCH',None,'SINCE',f'{since.day:02d}-{MONTHS[since.month-1]}-{since.year}'))
         uids=sorted({int(u) for u in (data[0] or b'').split() if int(u)>last})
@@ -113,7 +144,7 @@ def sync_once(store,config,client_factory=imaplib.IMAP4_SSL,now=None):
                     if payload['day']<now.date().isoformat():
                         store.mail_audit('gmail_sync','ignored',detail={'reason':'past_reservation','uid':uid})
                     else:store.enqueue('owner' if len(store.list())==1 else None,payload,source='gmail_sync',reference=reference,source_uid=uid)
-            store.set_setting('mail_sync_cursor',json.dumps({'identity':identity,'validity':valid,'uid':uid}))
+            store.set_setting('mail_sync_cursor',json.dumps({'identity':identity,'validity':valid,'uid':uid,'reference_schema':1}))
             scanned+=1
         if scanned or not store.setting('mail_sync_last_success'):
             store.mail_audit('gmail_sync','scan_complete',detail={'messages':scanned})

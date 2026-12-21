@@ -119,12 +119,13 @@ def run_due(root,entity,now):
     Fixed mode uses the reserved library reference; it does not observe presence.
     No retries on ambiguous or negative responses; unknown libraries remain manual.
     """
+    import reservation_actions
     catalogue=entity.get('libraries') if isinstance(entity,dict) else None
     if catalogue is not None:
         import libraries
         match=lambda r:libraries.location(r,catalogue) is not None
     else:match=known_chu
-    rows=[r for r in booking_history.read(root,since=now.date().isoformat()) if not booking_history.cancelled(root,r) and match(r) and eligibility(r,now)=='awaiting_presence' and stored_state(root,r) is None]
+    rows=[r for r in booking_history.read(root,since=now.date().isoformat()) if not booking_history.cancelled(root,r) and reservation_actions.read_state(root,r) not in ('sending','unknown') and match(r) and eligibility(r,now)=='awaiting_presence' and stored_state(root,r) is None]
     if len(rows)!=1:return 'no_due_checkin'
     if catalogue is not None:
         site=libraries.location(rows[0],catalogue)
@@ -134,7 +135,7 @@ def run_due(root,entity,now):
     else:status,pos=ha_location.read_source(entity,now)
     if status not in ('location_ready','location_fixed_ready') or pos is None:return status
     row=rows[0]; current=datetime.now(TZ)
-    if eligibility(row,current)!='awaiting_presence' or booking_history.cancelled(root,row):return 'no_due_checkin'
+    if eligibility(row,current)!='awaiting_presence' or booking_history.cancelled(root,row) or reservation_actions.read_state(root,row) in ('sending','unknown'):return 'no_due_checkin'
     if status=='location_ready' and not 0<=current.timestamp()-pos.observed.timestamp()<=ha_location.MAX_AGE:return 'location_stale'
     path=state_file(root,row)
     record={'state':'unknown','at':current.isoformat()}

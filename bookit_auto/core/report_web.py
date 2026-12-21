@@ -117,6 +117,12 @@ def summarize(report):
             label='Surveillance : '+{'created':'programmation enregistrée','updated':'modification enregistrée','deleted':'supprimée du calendrier (historique conservé)','finished':'terminée','migrated':'horaire migré','deferred':'reportée','interrupted':'vérification interrompue'}.get(lifecycle.get('event'),'état enregistré')
             if lifecycle.get('event')=='finished':label+=' · '+CYCLE_LABELS.get(lifecycle.get('reason'),lifecycle.get('reason',''))
             kind='warn' if lifecycle.get('event') in ('interrupted','deferred') or lifecycle.get('reason') in ('server_refused','submission_unknown','storage_error') else 'ok' 
+    if report.get('mode')=='cancellation':
+        from reservation_actions import OUTCOMES
+        cancellation=next((e for e in reversed(events) if e.get('test')=='cancel_result'),{})
+        state=cancellation.get('result')
+        label=OUTCOMES.get(state,'Annulation interrompue — vérifier Bookit')
+        kind='ok' if state=='confirmed' else 'warn' if state in ('unknown','sending',None) else 'bad'
     cycle=next((e for e in reversed(events) if e.get('test')=='cycle_result'),{})
     run=next((e for e in events if e.get('test')=='recovery_cycle'),{})
     if cycle:
@@ -149,7 +155,7 @@ def summarize(report):
         kind='neutral'
     if kind not in ('ok','neutral') and not incidents:incidents.append(label)
     if kind=='ok' and incidents:label+=' · avec incident'
-    http=[e for e in events if e.get('test')=='http_step']
+    http=[e for e in events if e.get('test') in ('http_step','cancel_http')]
     phases=[(PHASES.get(e.get('name'),'Étape'),e.get('duration_ms')) for e in events if e.get('test')=='phase' and e.get('state') in ('finished','stopped')]
     grid=next((e for e in reversed(events) if e.get('test')=='grid_slots'),{})
     slots=grid.get('slots',[])
@@ -160,14 +166,14 @@ def summarize(report):
         finish=result.get('elapsed_ms') if result.get('result')=='confirmed' else report['duration_ms']
         if type(finish) in (int,float):after_open=max(0,finish-opened['elapsed_ms']+max(0,opened.get('delay_ms',0)))
     manual=next((e for e in events if e.get('test')=='manual_test'),None)
-    execution='Surveillance des disponibilités' if report.get('mode')=='watch' else 'Réservation après surveillance' if any(e.get('test')=='immediate_booking' and e.get('source')=='availability_watch' for e in events) else 'Réservation immédiate' if any(e.get('test')=='immediate_booking' for e in events) else ('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
+    execution='Annulation' if report.get('mode')=='cancellation' else 'Surveillance des disponibilités' if report.get('mode')=='watch' else 'Réservation après surveillance' if any(e.get('test')=='immediate_booking' and e.get('source')=='availability_watch' for e in events) else 'Réservation immédiate' if any(e.get('test')=='immediate_booking' for e in events) else ('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
     chosen=next((e for e in reversed(events) if e.get('test')=='selected_slot'),{})
     adjustment=next((e for e in reversed(events) if e.get('test')=='interval_adjusted'
         and all(e.get(k)==chosen.get(k) for k in ('seat_id','date','start','end'))),None)
     if adjustment and kind=='ok' and (result.get('result')=='confirmed' or cycle.get('reason')=='confirmed'):
         label+=' · horaire ajusté'
 
-    return {'execution':execution,'adjustment':adjustment,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e['http_elapsed_ms'] for e in http if type(e.get('http_elapsed_ms')) in (int,float) and e['http_elapsed_ms']>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots,'incidents':incidents,'retries':sum(1 for e in events if e.get('test') in ('preparation_retry','grid_retry'))+max(0,run.get('cycle',1)-1)}
+    return {'execution':execution,'adjustment':adjustment,'label':label,'kind':kind,'manual':any(e.get('test')=='manual_test' for e in events),'target':started.get('target_date'),'seat':chosen.get('seat_id',started.get('seat_id')),'start':chosen.get('start',started.get('start')),'end':chosen.get('end',started.get('end')),'time':report.get('time'),'duration':report.get('duration_ms'),'after_open':after_open,'http':len(http),'http_ms':sum(e.get('http_elapsed_ms',e.get('duration_ms',0)) for e in http if type(e.get('http_elapsed_ms',e.get('duration_ms'))) in (int,float) and e.get('http_elapsed_ms',e.get('duration_ms',0))>=0),'checkpoint_ms':report.get('checkpoint_ms'),'phases':phases,'free':free,'total':len(slots),'slots':slots,'incidents':incidents,'retries':sum(1 for e in events if e.get('test') in ('preparation_retry','grid_retry'))+max(0,run.get('cycle',1)-1)}
 
 def _incident_directory(root):
     directory=root/'incidents'

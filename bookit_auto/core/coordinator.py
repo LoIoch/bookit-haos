@@ -6,7 +6,7 @@ from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
 from datetime import datetime
 import threading,time
-import accounts,haos,job_plan,scheduling,booking_history,checkin,mail_v1,libraries,availability_v1,recovery,watch_v1
+import reservation_actions,accounts,haos,job_plan,scheduling,booking_history,checkin,mail_v1,libraries,availability_v1,recovery,watch_v1
 from persistence import claim,exists
 
 MAX_WORKERS=4
@@ -18,6 +18,7 @@ def execute(kind,cfg,root,now,opening=None,pending=()):
     if kind=='watch':return watch_v1.scan_burst(pending[0],pending[1],max(now,datetime.now(accounts.configuration.TZ)))
     if kind=='diagnostic':
         haos.run_once(cfg,root,now,False);return None
+    if kind=='cancellation':return reservation_actions.run(root,pending[0],now,cfg['retention'])
     if kind=='checkin':
         return checkin.run_due(root,cfg,now)
     if kind=='mail':return [(ident,mail_v1.reconcile(root,msg,catalogue=cfg['libraries'])) for ident,msg in pending]
@@ -93,6 +94,19 @@ class Coordinator:
         with self.lock:
             if ident in self.active:raise ValueError('account_busy')
             return recovery.cancel_instant(self.store.root_for(ident),datetime.now(accounts.configuration.TZ),day)
+    def cancel_booking(self,ident,identity,now=None):
+        now=now or datetime.now(accounts.configuration.TZ)
+        with self.lock:
+            a=next((x for x in self.store.list() if x['id']==ident),None)
+            if a is None:raise ValueError('account')
+            cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
+            if not cfg['consent']:raise ValueError('consent_required')
+            if ident in self.active or len(self.active)>=MAX_WORKERS or self.pool_broken:raise ValueError('account_busy')
+            if recovery.pending(cfg,root,now):raise ValueError('recovery_near')
+            if scheduled_near(cfg,root,now):raise ValueError('schedule_near')
+            row=reservation_actions.find(root,identity)
+            if not reservation_actions.eligible(root,row,now):raise ValueError('cancellation_unavailable')
+            self.launch(ident,'cancellation',cfg,now,pending=(identity,))
     def start_watch(self,ident,day,earliest,latest,end,seats='',now=None,*,opening=watch_v1.DEFAULT_OPENING):
         now=now or datetime.now(accounts.configuration.TZ)
         with self.lock:

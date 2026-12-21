@@ -1,6 +1,6 @@
-# Bookit Auto ULiège — 1.0.0-beta.20
+# Bookit Auto ULiège — 1.0.0-beta.21
 
-Application multi-compte expérimentale. Le planning importé est en pause à la première migration. Utiliser **Ouvrir l’interface web** pour gérer les comptes, horaires, préférences, e-mails et paramètres de présence. Le check-in automatique propose GPS ou coordonnées fixes (CHU), à utiliser uniquement en présence effective. Les actions de check-out et annulation s’effectuent sur le portail officiel. Pour la procédure complète et les limites, voir les fichiers README.md, MIGRATION.md, VALIDATION.md à la racine du dépôt.
+Application multi-compte expérimentale. Le planning importé est en pause à la première migration. Utiliser **Ouvrir l’interface web** pour gérer les comptes, horaires, préférences, e-mails et paramètres de présence. Le check-in automatique propose GPS ou coordonnées fixes (CHU), à utiliser uniquement en présence effective. Le check-out s’effectue encore sur le portail officiel ; l’annulation individuelle d’une réservation future peut être réalisée depuis le calendrier après import de son lien. Pour la procédure complète et les limites, voir les fichiers README.md, MIGRATION.md, VALIDATION.md à la racine du dépôt.
 
 Le calendrier central permet les ajustements de planning, l’affichage du code et les demandes de réservation immédiate sur une date ouverte. Les reprises sont bornées et persistantes.
 
@@ -10,6 +10,12 @@ Le calendrier offre une surveillance ponctuelle d’un créneau à début flexib
 ### Réservations indépendantes (beta.20)
 
 Le verrou de date et le délai local d’une minute entre deux demandes terminées sont supprimés. Les anciennes réservations, codes et annulations sont conservés séparément. Une nouvelle demande ne remplace pas l’ancienne. Le coordinateur planifie une seule opération par compte à la fois et le serveur conserve ses limites. Une soumission incertaine de la même opération n’est pas automatiquement rejouée.
+
+### Annulation individuelle et identité officielle (beta.21)
+
+Le client Gmail direct en lecture seule extrait le lien d’annulation des confirmations et, lorsqu’il existe une pièce jointe ICS concordante, l’UID numérique `LibCal-Equipment-…`. Les deux nouvelles pages de confirmation d’annulation attestent la correspondance avec l'ID d'une réservation ; la réponse HTTPS de création ne le contenait pas dans les trois essais étudiés. Les références exploitables ne sont affichées ni dans le HTML ni dans les exports ; elles sont stockées chiffrées et associées à la réservation individuelle. Les mails déjà importés par Home Assistant peuvent être enrichis sans dupliquer leur code. Au premier lancement beta.21, le curseur du client direct est recalculé une fois sur les sept derniers jours, en lecture seule ; les références des réservations actuelles sont réimportées progressivement.
+
+Calendrier → sélectionner le jour → **Annuler cette réservation** → confirmer explicitement. Le bouton apparaît pour une réservation locale confirmée, non annulée, avant son début et avec une référence vérifiée. Le worker consulte la page officielle, vérifie la place et les horaires exacts et l’ID si disponible, puis envoie uniquement le POST individuel. Il n'utilise jamais « Annuler toutes les réservations ». Seul un succès métier explicite entraîne l’état annulé ; en cas de réponse inconnue, vérifier la réservation (le mail d’annulation peut la réconcilier). Le check-in est suspendu pour cette réservation tant que son annulation est incertaine. Rapports d’annulation expurgés accessibles dans Diagnostics. Les réservations externes non rapprochées ne sont pas importées arbitrairement. Le check-out de présence et la transaction de remplacement sont encore à valider.
 
 ### Rattrapage Gmail et diagnostic (beta.19)
 

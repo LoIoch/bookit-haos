@@ -1,3 +1,11 @@
+# 1.0.0-beta.21
+
+- Exploite les captures d'annulation du 21 décembre : vérification de la page officielle et POST individuel uniquement, avec confirmation explicite dans le calendrier avant le début du créneau.
+- Extrait le lien d'annulation et l'ID officiel de l'ICS concordant dans le client IMAP direct ; références chiffrées par réservation, jamais exportées.
+- Enrichit les messages importés antérieurement via Home Assistant et relit une fois les sept derniers jours, sans écrire dans Gmail.
+- Rapports d'annulation expurgés, refus et incertitudes distingués ; pas de check-in automatique sur une réservation dont l'annulation est incertaine.
+- 308 tests hors ligne réussis ; deux pages et deux résultats réels de capture rejoués localement. Pas de POST de présence check-out ni de remplacement automatique avant capture et validation.
+
 # 1.0.0-beta.20
 
 - Supprime le verrou global par date pour les demandes immédiates, le planning et la surveillance ; retire le délai d'une minute entre demandes terminées.

@@ -11,7 +11,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.20'
+VERSION = '1.0.0-beta.21'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -304,7 +304,7 @@ class PersistentEvents(list):
         self.deferred=[];self.finished_ms=None;self.processing_ms=0
         self.audit_key=http_audit.installation_key(root)
     def document(self,complete):
-        return {'version':VERSION,'mode':'schedule' if self.live else 'diagnostic','time':self.now.isoformat(),'complete':complete,'duration_ms':self.finished_ms if self.finished_ms is not None else round((clock.monotonic()-self.started)*1000),'checkpoint_ms':0,'checkpoint_count':0,'diagnostics_mode':'buffered_after_run','diagnostic_processing_ms':self.processing_ms,'events':list(self)}
+        return {'version':VERSION,'mode':getattr(self,'report_mode','schedule' if self.live else 'diagnostic'),'time':self.now.isoformat(),'complete':complete,'duration_ms':self.finished_ms if self.finished_ms is not None else round((clock.monotonic()-self.started)*1000),'checkpoint_ms':0,'checkpoint_count':0,'diagnostics_mode':'buffered_after_run','diagnostic_processing_ms':self.processing_ms,'events':list(self)}
     def write(self,complete):
         data=json.dumps(self.document(complete),ensure_ascii=False,indent=2).encode()
         atomic(self.path,data);atomic(self.root/'last-report.json',data)

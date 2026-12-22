@@ -2,97 +2,44 @@
 Route by exact local reservation, without relying on mail account aliases.
 """
 import json, re, sqlite3, threading
-from email.utils import parseaddr
 from datetime import datetime,date,time
-from html import unescape
-from dataclasses import asdict
 import mail_import, booking_history, libraries, reservation_actions
 from persistence import atomic,exists
 
 SUBJECTS={'réservation effectuée':'confirmation','réservation annulée':'no_show',"annulation d'une réservation":'cancellation'}
 HOURS=re.compile(r'(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})\s+(?:(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+)?(\d{1,2})\s+([a-zéûôîàè]+)\s+(\d{4})',re.I)
 
-def parse(data,entry):
-    if not isinstance(data,dict) or (entry and data.get('entry_id')!=entry) or data.get('initial') is not True:raise ValueError('untrusted_event')
-    if str(data.get('folder','')).casefold()!='bookit':raise ValueError('wrong_folder')
-    subject=re.sub(r'^(?:(?:FW|FWD|TR)\s*:\s*)+','',str(data.get('subject','')),flags=re.I).casefold()
-    match=re.fullmatch(r'uliège library\s*[-–]\s*(.+)',subject)
-    if not match or match[1] not in SUBJECTS:raise ValueError('subject')
-    kind=SUBJECTS[match[1]];custom=data.get('custom')
-    if isinstance(custom,str):
-        if len(custom)>16000:raise ValueError('size')
-        custom=json.loads(custom)
-    if not isinstance(custom,dict):raise ValueError('custom')
-    account=mail_import.single(custom['account']).casefold() if custom.get('account') else ''
-    library=mail_import.single(custom.get('library'))
-    label=mail_import.single(custom.get('place'))
+def parse_fields(kind,library,label,hours,code=''):
+    """Validate extracted MIME fields directly, without synthetic HA events."""
+    if kind not in SUBJECTS.values():raise ValueError('subject')
+    library=mail_import.single(library);label=mail_import.single(label)
     if not mail_import.LABEL.fullmatch(label):raise ValueError('label')
-    m=HOURS.fullmatch(mail_import.single(custom.get('horaire')))
+    m=HOURS.fullmatch(mail_import.single(hours))
     if not m:raise ValueError('hours')
     a,b,d,month,y=m.groups();day=date(int(y),mail_import.MONTHS[month.casefold()],int(d));start=time.fromisoformat(a.zfill(5));end=time.fromisoformat(b.zfill(5))
     if start>=end:raise ValueError('interval')
-    code=mail_import.single(custom.get('code')) if kind=='confirmation' else ''
+    code=mail_import.single(code) if kind=='confirmation' else ''
     if kind=='confirmation' and not re.fullmatch(r'[A-Z0-9]{3,8}',code):raise ValueError('code')
-    return account,dict(kind=kind,day=day.isoformat(),start=start.strftime('%H:%M'),end=end.strftime('%H:%M'),label=label,code=code,library=library)
+    return dict(kind=kind,day=day.isoformat(),start=start.strftime('%H:%M'),end=end.strftime('%H:%M'),label=label,code=code,library=library)
 
-class Listener(mail_import.Listener):
-    def __init__(self,store,entry=None):
-        super().__init__(store.root,None,entry or '');self.store_db=store;self.live_config=entry is None;self.router_wake=threading.Event()
-    def set_connection(self,state):
-        previous=self.connection
-        super().set_connection(state)
-        if previous!=state:
-            try:self.store_db.mail_audit('ha_event','connection',detail={'state':state})
-            except (OSError,sqlite3.Error):pass
-    def process_pending(self):pass # common inbox is routed by a separate thread
+class Router:
+    """Process durable previously accepted messages independently of IMAP ingestion."""
+    def __init__(self,store):
+        self.store_db=store;self.wake=threading.Event()
     def route_pending(self):
-        if self.live_config and not self.store_db.imap_enabled() and not self.store_db.mail_sync_config().get('enabled'):return
         for mid,msg in self.store_db.pending(None)[:3]:
             account,state=match_account(self.store_db,msg)
             if account:self.store_db.assign_mail(mid,account)
             else:self.store_db.finish_mail(mid,state)
-    def start_router(self,stop):
+    def start(self,stop):
         def run():
             while not stop.is_set():
                 try:self.route_pending()
-                except (ValueError,TypeError,KeyError,OverflowError,OSError,sqlite3.Error):self.reason='local_error'
-                self.router_wake.wait(10);self.router_wake.clear()
+                except (ValueError,TypeError,KeyError,OverflowError,OSError,sqlite3.Error):
+                    try:self.store_db.mail_audit('router','error',detail={'reason':'local_error'})
+                    except (OSError,sqlite3.Error):pass
+                self.wake.wait(10);self.wake.clear()
         threading.Thread(target=run,name='bookit-mail-router',daemon=True).start()
-    def handle(self,obj):
-        event=obj.get('event')
-        if obj.get('type')!='event' or obj.get('id')!=1 or not isinstance(event,dict) or event.get('event_type')!='imap_content':return
-        self.received+=1;self.last_at=datetime.now(mail_import.TZ).isoformat(timespec='seconds');self.reason=None
-        try:
-            data=event.get('data');rows=self.store_db.list()
-            entry=self.store_db.setting('imap_entry') if self.live_config else self.entry_id
-            if self.live_config and not self.store_db.imap_enabled():raise ValueError('disabled')
-            if not isinstance(data,dict):raise ValueError('invalid_event')
-            if entry and data.get('entry_id')!=entry:raise ValueError('wrong_entry')
-            sender=parseaddr(str(data.get('sender','')))[1].casefold()
-            trusted=sender=='alerts@mail.libcal.com' or self.store_db.setting('imap_forwarded')=='on'
-            try:
-                email,payload=parse(data,entry)
-            except ValueError:
-                reason=mail_import.filter_reason(data,entry)
-                if reason:raise ValueError(reason)
-                if not trusted:raise ValueError('wrong_sender')
-                old=mail_import.parse_event(data,datetime.now(mail_import.TZ).date())
-                if old is None:raise ValueError('invalid_confirmation')
-                payload={**asdict(old),'kind':'confirmation','library':'Santé – CHU'}
-            else:
-                # Backward compatibility: a previously configured entry and alias is trusted,
-                # but the alias is never used to choose the account.
-                if not trusted and not (entry and email and any(a['email']==email for a in rows)):raise ValueError('wrong_sender')
-            account='owner' if len(rows)==1 else None
-            if self.store_db.enqueue(account,payload,source='ha_event'):self.count+=1;self.last='queued';self.router_wake.set()
-            else:self.last='duplicate'
-        except (ValueError,TypeError,KeyError,OverflowError,OSError,sqlite3.Error) as exc:
-            self.last='ignored_or_error'
-            known={'disabled','entry_required_multi','invalid_event','wrong_entry','invalid_multi_message','wrong_folder','not_initial','wrong_subject','wrong_sender','invalid_confirmation','unmapped_account','inbox_full'}
-            self.reason=str(exc) if isinstance(exc,ValueError) and str(exc) in known else 'local_error'
-            try:self.store_db.mail_audit('ha_event','ignored',detail={'reason':self.reason})
-            except (OSError,sqlite3.Error):pass
-
 
 def normalized(s):return ' '.join(s.casefold().replace('–','-').split())
 

@@ -61,9 +61,6 @@ def options(raw, *, library_fixed=False):
     if type(consent) is not bool:raise ValueError('invalid_consent')
     retention=raw.get('log_retention',100)
     if type(retention) is not int or not 10<=retention<=365:raise ValueError('invalid_log_retention')
-    mail_enabled=raw.get('mail_import_enabled',False)
-    mail_entry=raw.get('mail_entry_id','')
-    if type(mail_enabled) is not bool or not isinstance(mail_entry,str) or (mail_entry and not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',mail_entry)):raise ValueError('invalid_mail_configuration')
     auto=raw.get('auto_checkin',False);entity=raw.get('location_entity','')
     location_mode=raw.get('location_mode','gps')
     if location_mode not in ('gps','fixed') or type(auto) is not bool or not isinstance(entity,str):
@@ -74,7 +71,7 @@ def options(raw, *, library_fixed=False):
     fixed_longitude=ha_location.number(raw.get('fixed_longitude',0.0),-180,180)
     if location_mode=='fixed' and auto and not library_fixed and ha_location.distance(fixed_latitude,fixed_longitude)>ha_location.RADIUS:
         raise ValueError('invalid_location_configuration')
-    return dict(mail_import_enabled=mail_enabled,mail_entry_id=mail_entry,auto_checkin=auto,location_entity=entity,location_mode=location_mode,fixed_latitude=fixed_latitude,fixed_longitude=fixed_longitude,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs,date_intervals=date_intervals)
+    return dict(auto_checkin=auto,location_entity=entity,location_mode=location_mode,fixed_latitude=fixed_latitude,fixed_longitude=fixed_longitude,mode=mode,username=u,password=p,trigger=trigger,offset=offset,days=days,profiles=profiles,ids=ids,consent=consent,retention=retention,jobs=jobs,date_intervals=date_intervals)
 
 def interval_for(day,cfg):
     return cfg.get('manual_interval') or cfg.get('date_intervals',{}).get(day.isoformat()) or cfg['profiles'][{6:'saturday',7:'sunday'}.get(day.isoweekday(),'week')]

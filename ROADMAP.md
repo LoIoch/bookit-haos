@@ -1,10 +1,10 @@
 # Bookit Auto — feuille de route
 
-Mise à jour : 22 décembre 2026 · base logicielle : 1.0.0-beta.23.
+Mise à jour : 22 décembre 2026 · base logicielle : 1.0.0-beta.24.
 
 Le calendrier reste le point d'entrée unique. Les réservations doivent correspondre à un besoin réel du titulaire, avec son accord. Bookit reste seul décisionnaire des disponibilités, quotas, délais et confirmations. Une soumission incertaine ne doit pas être rejouée automatiquement par sa propre opération ; une nouvelle demande explicite reste possible, indépendamment de la date. Toute présence déclarée doit être effective.
 
-## État actuel (beta.23)
+## État actuel (beta.24)
 
 - Beta.20 : suppression du verrou de date et du délai local d'une minute entre demandes terminées. Identité locale indépendante pour chaque soumission, historique et codes existants préservés ; rapprochement mail par version, en cas d'ambiguïté aucune attribution arbitraire. Le coordinateur arbitre les conflits prévisibles avant lancement et journalise chaque intention pour ne pas la répéter à chaque tick. Les nouvelles demandes peuvent entrer sur une date déjà réservée ou incertaine, sans annulation implicite. La confirmation finale et les limites restent du ressort de Bookit. Le modèle de référence officielle et l'annulation individuelle sont complétés en beta.21 pour les cas vérifiés ; le check-out individuel est implémenté en beta.23 ; le remplacement reste à faire.
 
@@ -13,20 +13,19 @@ Le calendrier reste le point d'entrée unique. Les réservations doivent corresp
 - Beta.18 : adaptation aux bornes d'une grille continue et cohérente, jamais pour contourner un créneau occupé. Les heures de surveillance restent exactes.
 - Calendrier central avec horaires/intentions par date, préremplissage hebdomadaire, réservation immédiate, codes et incidents ; annulation d'une intention locale distincte de l'annulation réelle Bookit (implémentée pour les futures réservations au lien importé).
 - Surveillance persistante et éditable : jour choisi, ouverture réelle +30 min, séries toutes les demi-heures, jusqu'à cinq passages espacés de 5 s après chaque passage, 100 préférences au maximum. La demi-heure en cours est admissible si la grille le permet ; le check-in dépend du code, des règles du service et de la présence effective.
-- Import IMAP centralisé (dossier dédié, un seul compte mail, transferts autorisés explicitement), file SQLite chiffrée, rapprochement exact par date/heures/bibliothèque/place. Les confirmations et deux sujets d'annulation sont reconnus. Depuis beta.19, le client Gmail en lecture seule (optionnel) peut rattraper les messages manqués et analyser leur MIME, indépendamment du template HA ; validation réelle encore nécessaire.
+- Import IMAP centralisé (dossier dédié, un seul compte mail, transferts autorisés explicitement), file SQLite chiffrée, rapprochement exact par date/heures/bibliothèque/place. Les confirmations et deux sujets d'annulation sont reconnus. Depuis beta.24, le client Gmail en lecture seule est l’unique source automatique, avec rattrapage UID, analyse MIME locale et journal durable ; validation réelle encore nécessaire.
 - Rapports JSON par tentative, données techniques en RAM puis export après exécution, ZIP global expurgé, alertes effaçables sans supprimer les preuves. Beta.19 ajoute les structures HTTPS du parcours de réservation, y compris la réponse finale, et le journal persistant IMAP.
 - Des réservations et une surveillance de disponibilité ont été validées en conditions réelles. Rapport du 18 décembre : 31 places, séries 09:00/09:30, réservation confirmée à 10:00:13,644 pour 11:00–22:00. Vérification complète du check-in et des autres implantations à poursuivre ; les tests hors ligne ne garantissent pas le service réel.
 
-## P0 — Fiabiliser la messagerie et enrichir les diagnostics (beta.19 partiellement livrée)
+## P0 — Fiabiliser la messagerie et enrichir les diagnostics (beta.24, validation réelle à poursuivre)
 
 ### 1. Synchronisation IMAP complète
 
 **Incident récurrent des 19 et 20 décembre :** lors de deux confirmations proches, un seul compte a affiché son code, avec inversion du compte touché le lendemain. Les deux mails étaient présents dans Gmail selon le titulaire. Le compteur IMAP et les compteurs d'ajout Bookit ne suffisent pas à prouver la réception des deux confirmations. L'intégration officielle traite le dernier message lors d'une interrogation : plusieurs arrivées groupées peuvent laisser un message non signalé. Cause exacte de ces incidents non démontrée faute de journaux par message. Précédemment, un rechargement IMAP a permis de détecter un mail manqué.
 
-- **Décision du 21 décembre : privilégier le client IMAP de Bookit Auto**, basé sur `imaplib` standard, en lecture seule via TLS avec curseur UID/UIDVALIDITY. Garder l'intégration HA existante pendant la validation et la migration ; retirer la dépendance au template et à l'intégration HA après validation de la voie directe. L'événement `imap_content` est une indication de changement, pas une file fiable par e-mail. Voir [le coordinateur HA](https://github.com/home-assistant/core/blob/dev/homeassistant/components/imap/coordinator.py) et [les services IMAP](https://github.com/home-assistant/core/blob/dev/homeassistant/components/imap/services.py).
-- Voie directe : récupérer le MIME intégral dans les limites de taille de l'application ; extraire les parties utiles localement. `imap.fetch` et `imap.fetch_part` restent des options de compatibilité pour un message HA connu, pas le mécanisme principal.
-- Le besoin critique est une **énumération fiable des messages** du dossier, y compris les mails déjà présents, simultanés, lus, reçus pendant une coupure HA/Bookit ou détectés trop tard. L'API HA publique actuelle ne propose pas de liste/recherche de messages, seulement des services sur un identifiant connu. Le rattrapage direct beta.19 est implémenté en lecture seule sur le dossier dédié, avec TLS, protection des identifiants, déduplication et reprise. Les solutions HA seules (recherche officielle future ou file d'import dont les messages sont déplacés) restent des alternatives non retenues à ce stade. Ne pas déplacer, supprimer ou marquer les messages lus automatiquement ; ne pas supposer que les identifiants numériques sont des UID stables/contigus ni effectuer de balayage à l'aveugle.
-- Au démarrage, après reconnexion, immédiatement après une réservation confirmée (hors chemin critique), lors d'un changement détecté et à intervalles raisonnables : rattrapage des messages manqués, état de synchronisation visible, bouton « Synchroniser les mails », retries bornés avec backoff. Priorité au moteur de réservation à 21 h ; traitement mail isolé, sans bloquer le chemin critique.
+- **Décision du 22 décembre : client IMAP Bookit Auto comme source unique (beta.24).** Client standard `imaplib` en lecture seule via TLS avec curseur UID/UIDVALIDITY. Retrait de l'écouteur d'événements HA, de son identifiant d'entrée et du template ; préservation des codes, références, messages en attente et historique. La permission de transfert existante est reprise. Le client direct déjà configuré conserve ses paramètres.
+- Récupérer le MIME intégral dans les limites de taille de l'application et extraire les parties utiles localement. Énumérer les messages du dossier, y compris les mails simultanés, lus, reçus pendant une coupure ou détectés trop tard. Lire les UID après le curseur durable ; recherche initiale sur sept jours, sans déplacer, supprimer ou marquer les messages lus.
+- Synchronisation au démarrage, chaque minute en fonctionnement normal, après confirmation ou soumission incertaine d'une réservation, et à la demande dans Diagnostics. Respect de la fenêtre critique de réservation et du délai progressif en cas d'erreur. Le traitement mail reste isolé du chemin critique. Le client direct doit être activé et validé sur la boîte réelle avant de retirer l'intégration HA dans Home Assistant si celle-ci n'a aucun autre usage.
 - Parser dans Bookit Auto : confirmations, annulations volontaires/administratives, annulations pour absence, variantes de langue/format et transferts imbriqués. Extraire uniquement les champs nécessaires : établissement, libellé de place, horaires, code, identifiant exact de réservation si présent, horodatage, lien officiel/capacité d'action, éventuel ICS. Ne pas suivre automatiquement les liens du mail, ni charger d'images externes. Préférer identifiant fiable et preuve du titulaire ; sinon rapprochement exact et unique par réservation. Ne pas autoriser une action destructive sur la seule foi d'un mail transféré.
 - Déduplication persistante (identité de message stable, identité sémantique et de réservation), ordre des confirmations/annulations, reprises après arrêt à chaque étape ; ne pas appliquer un ancien mail à une nouvelle réservation du même jour. Conserver les ambiguïtés et erreurs, possibilité de retraitement manuel. Les codes historiques restent accessibles. Détecter un code manquant, signaler une confirmation non réconciliée et proposer une correction explicite.
 - Critères de validation : deux à quatre mails simultanés pour des comptes différents, ordre inverse d'arrivée, doublons, compte inconnu, transfert de Gmail, mail incomplet, annulation après confirmation, messages hors ordre, redémarrage entre réception et application, boîte contenant des messages historiques, absence de code. Aucun mauvais rattachement ni perte silencieuse. Tester le rattrapage réel sur HAOS.
@@ -37,13 +36,19 @@ Le calendrier reste le point d'entrée unique. Les réservations doivent corresp
 - Tracer chaque étape des opérations réseau et internes : timestamps monotones et locaux, route/méthode, statut HTTP, durée, taille, corps ou structure de réponse utile masqués, résultat métier, exceptions, état de la grille/panier, attente du worker, reprise, garde et transition. Identifier chaque opération de bout en bout et corréler réservation, check-in/out, annulation, surveillance et mails.
 - Ne pas enregistrer les mots de passe, cookies, jetons SSO, les liens d'action utilisables (secrets porteurs), codes, ni les corps privés bruts dans les rapports exportables. Les codes restent visibles localement dans l'interface autorisée. Données de réservation et e-mails sensibles séparés et protégés ; limiter taille et rétention. Export ZIP tous comptes avec index/manifeste et raisons de redaction.
 - Garder les détails volumineux en RAM pendant les réservations sensibles au temps ; persister indépendamment les étapes métier critiques avant et après toute action réelle. Étudier un mini-journal de crash borné pour retrouver la dernière étape même après arrêt brutal, sans ralentissement notable. Mesurer les performances avant/après, ne pas sacrifier la réservation pour les logs.
-- Sur HA, configuration persistante de debug ciblé possible via `logger.logs.homeassistant.components.imap: debug` ; attention aux contenus privés et au volume, désactiver après validation. Les journaux HA aident mais ne remplacent pas le journal Bookit.
+- Les anciens événements HA restent identifiables dans l’historique ; les nouvelles lectures et erreurs sont journalisées directement par Bookit Auto.
 
 ## P0 — Ajustement de la place par date dans le calendrier — réalisé en beta.22 (hors plan cliquable)
 
 - Ajouter un champ compact « Place(s) pour ce jour », prérempli par les favoris du compte, avec ordre de préférence, IDs/liens, sélection des groupes/plans lorsque disponibles. Afficher la place principale du jour sur la journée sélectionnée ; bouton « Rétablir les favoris habituels ». Aucun changement de la semaine habituelle, des autres dates ou des autres comptes.
 - Appliquer l'exception de date aux réservations récurrentes et aux reprises, même après redémarrage ; utiliser la liste explicitement choisie pour la réservation immédiate et la surveillance. Valider les conflits locaux de place principale et de créneaux entre comptes, ainsi que l'ordre de secours. Conserver les horaires saisis. Ne pas modifier une opération en cours ni une réservation réelle existante.
 - Distinguer clairement ce réglage d'une intention future du bouton « Modifier la réservation » sur une réservation déjà confirmée (étape suivante). Cette exception locale ne nécessite pas les nouvelles captures réseau.
+
+## Avancement du 22 décembre — beta.24
+
+- Client IMAP direct unique, suppression de l'écouteur HA et de sa configuration ; paramètres directs, curseur, codes et historique conservés.
+- Synchronisation demandée après réservation confirmée ou incertaine, bouton dans Diagnostics, état de lecture visible ; respect de la fenêtre critique et du backoff.
+- Tests hors ligne de migration et de réceptions groupées réussis ; validation Gmail réelle et remplacement de réservation restent nécessaires.
 
 ## Avancement du 22 décembre — beta.23
 
@@ -132,7 +137,7 @@ Le moteur saute déjà la mise à jour du panier si la durée obtenue est exacte
 - Dépôt privé séparé ou canal équivalent, jeton spécifique de moindre privilège conservé uniquement sur HAOS, aucun identifiant, cookie, secret, code de réservation, capture HAR brute, e-mail ou historique nominatif publié. Redaction et contrôle strict des fichiers, durée de conservation limitée, journal local et interrupteur désactivé par défaut.
 - Étudier une solution de CI locale isolée si nécessaire, sans exécuter automatiquement du code modifié dans le module de production. Aucune intégration GitHub distante activée dans cette bêta.
 
-## Avancement du 21 décembre — beta.19
+## Avancement du 21 décembre — beta.19 (historique)
 
 - P0 IMAP : journal persistant, parseur MIME, rattrapage Gmail optionnel par UID en lecture seule et déduplication des deux sources implémentés. Validation sur la boîte réelle et deux confirmations simultanées encore nécessaire ; l'intégration HA reste en place pendant la migration. Après validation, la voie directe est privilégiée, avec vérification déclenchée après une réservation confirmée.
 - P0 diagnostics : structure expurgée des échanges HTTP du moteur de réservation et réponse finale, empreintes des références explicites et historique mail exportable. Vérifier la présence d'un identifiant commun sur au moins deux réservations réelles ; aucun rapprochement par ID activé avant cette preuve.
@@ -140,9 +145,9 @@ Le moteur saute déjà la mise à jour du panier si la durée obtenue est exacte
 
 ## Ordre de livraison proposé
 
-1. Diagnostic IMAP et tests de réceptions groupées ; choix du mécanisme de rattrapage, parsing interne et synchronisation (priorité immédiate).
-2. Exception de places par date, indépendante des captures ; enrichissement des diagnostics du moteur et mesure de non-régression.
-3. Captures réseau et modèle transactionnel/migration des réservations ; validation des actions d'annulation et check-out.
+1. Valider sur Gmail réel l’import direct unique et les réceptions groupées (implémentation beta.24).
+2. Exception de places par date livrée ; poursuivre enrichissement des diagnostics et mesure de non-régression.
+3. Captures acquises, annulation et check-out individuels implémentés ; validation réelle HAOS à poursuivre.
 4. Modification et remplacement manuels, réconciliation des confirmations/annulations et gestion prudente des échecs.
 5. Correction optionnelle des absences et surveillance de meilleure place, après validation des étapes précédentes.
 6. Autres travaux UX, notification, catalogue et performance selon les besoins.

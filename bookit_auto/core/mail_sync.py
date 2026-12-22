@@ -1,13 +1,11 @@
-"""Optional read-only catch-up for the same trusted Gmail label.
-HA events remain the fast path. No mailbox mutations; stable UID cursor.
-"""
+"""Sole automatic mail ingestion: read-only Gmail IMAP, durable UID cursor."""
 import email, imaplib, ssl, threading, re, json, sqlite3, hashlib, time
 from email.policy import default
 from email.utils import parseaddr
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from bs4 import BeautifulSoup
-import mail_v1, mail_import, http_audit, reservation_actions
+import mail_v1, mail_import, http_audit, reservation_actions, configuration
 
 LIMIT=512*1024
 MONTHS='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
@@ -89,7 +87,7 @@ def parse_mime(raw,forwarded,catalogue,key):
         codes=set(re.findall(r'Code de check-in/check-out\s*:\s*([A-Z0-9]{3,8})\b',text))
         if kind=='confirmation' and len(codes)!=1:continue
         try:
-            _,payload=mail_v1.parse({'initial':True,'folder':'bookit','subject':str(msg.get('Subject','')),'custom':{'library':names[0],'place':next(iter(labels)),'horaire':hour[0],'code':next(iter(codes),'')}},'')
+            payload=mail_v1.parse_fields(kind,names[0],next(iter(labels)),hour[0],next(iter(codes),''))
         except (ValueError,TypeError,KeyError):continue
         if payload not in payloads:payloads.append(payload)
     if len(payloads)!=1 or len(refs)>1 or len(tokens)>1:raise ValueError('ambiguous_content')
@@ -107,6 +105,7 @@ def require(result):
 
 def sync_once(store,config,client_factory=imaplib.IMAP4_SSL,now=None):
     now=now or datetime.now(mail_import.TZ)
+    clock_start=time.monotonic()
     if not re.fullmatch(r'[A-Za-z0-9 _/-]{1,80}',config['folder']):raise ValueError('invalid_folder')
     identity=hashlib.sha256((config['email']+'\0'+config['folder']).encode()).hexdigest()
     old=json.loads(store.setting('mail_sync_cursor','{}'))
@@ -124,7 +123,7 @@ def sync_once(store,config,client_factory=imaplib.IMAP4_SSL,now=None):
         for uid in uids[:30]:
             if store.mail_sync_config()!=config:break
             if time.monotonic()-started>45:break
-            if now is not None and now.hour==20 and now.minute>=58:break
+            if quiet(now+timedelta(seconds=time.monotonic()-clock_start),store.booking_trigger()):break
             sizes=require(client.uid('FETCH',str(uid),'(RFC822.SIZE)'))
             size_match=re.search(rb'RFC822.SIZE (\d+)',b' '.join(x for x in sizes if isinstance(x,bytes)))
             if not size_match:raise ValueError('message_size')
@@ -136,7 +135,7 @@ def sync_once(store,config,client_factory=imaplib.IMAP4_SSL,now=None):
                 if raw is None:raise ValueError('missing_message')
                 if len(raw)>LIMIT:raise ValueError('message_size')
                 try:
-                    payload,reference=parse_mime(raw,store.setting('imap_forwarded')=='on',store.catalogue(),http_audit.installation_key(store.root))
+                    payload,reference=parse_mime(raw,store.setting('mail_forwarded')=='on',store.catalogue(),http_audit.installation_key(store.root))
                 except (ValueError,TypeError,KeyError,LookupError) as exc:
                     reason=str(exc) if str(exc) in ('subject','wrong_sender','ambiguous_content') else 'invalid_mime'
                     store.mail_audit('gmail_sync','ignored',detail={'reason':reason,'uid':uid})
@@ -151,21 +150,47 @@ def sync_once(store,config,client_factory=imaplib.IMAP4_SSL,now=None):
         store.set_setting('mail_sync_last_success',now.isoformat())
         return scanned
 
-def start(store,stop):
-    def run():
-        failures=0
-        while not stop.is_set():
+def quiet(now,trigger):
+    """Keep the live booking window clear even if the global time was adjusted."""
+    t=configuration.trigger_time(trigger)
+    return any(-180<=(now-datetime.combine(now.date()+timedelta(days=d),t,tzinfo=now.tzinfo)).total_seconds()<60 for d in (-1,0,1))
+
+class SyncService:
+    def __init__(self,store,stop,router=None):
+        self.store=store;self.stop=stop;self.router=router
+        self.wake=threading.Event();self.phase='waiting'
+    def request(self):
+        # Coalesced request: it cannot bypass the retry deadline or opening window.
+        self.wake.set()
+    def run(self):
+        failures=0;retry_at=0
+        while not self.stop.is_set():
+            self.wake.clear()
+            delay=60
             try:
-                config=store.mail_sync_config()
+                config=self.store.mail_sync_config()
                 now=datetime.now(mail_import.TZ)
-                # Keep the optional connection away from the booking opening.
-                if config.get('enabled') and not (now.hour==20 and now.minute>=57 or now.hour==21 and now.minute<1):
-                    sync_once(store,config,now=now)
-                    if failures:store.mail_audit('gmail_sync','recovered')
-                    failures=0
+                remaining=retry_at-time.monotonic()
+                if not config.get('enabled'):self.phase='disabled'
+                elif quiet(now,self.store.booking_trigger()):self.phase='paused';delay=15
+                elif remaining>0:self.phase='error';delay=min(60,remaining)
+                else:
+                    self.phase='checking'
+                    sync_once(self.store,config,now=now)
+                    if failures:self.store.mail_audit('gmail_sync','recovered')
+                    self.store.set_setting('mail_sync_last_error','')
+                    self.phase='ready';failures=0;retry_at=0
+                    if self.router:self.router.wake.set()
             except (OSError,ValueError,TypeError,KeyError,imaplib.IMAP4.error,sqlite3.Error,ssl.SSLError) as exc:
-                failures+=1
-                try:store.mail_audit('gmail_sync','error',detail={'exception_type':type(exc).__name__})
+                failures+=1;self.phase='error';delay=min(600,60*failures)
+                retry_at=time.monotonic()+delay
+                try:
+                    self.store.set_setting('mail_sync_last_error',type(exc).__name__)
+                    self.store.mail_audit('gmail_sync','error',detail={'exception_type':type(exc).__name__})
                 except (OSError,sqlite3.Error):pass
-            stop.wait(min(600,60*max(1,failures)))
-    threading.Thread(target=run,name='bookit-gmail-sync',daemon=True).start()
+            self.wake.wait(delay)
+
+def start(store,stop,router=None):
+    service=SyncService(store,stop,router)
+    threading.Thread(target=service.run,name='bookit-gmail-sync',daemon=True).start()
+    return service

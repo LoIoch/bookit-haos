@@ -39,24 +39,30 @@ def header(title,desc=''):return f'<header><p class="eyebrow">BOOKIT AUTO / ULI�
 def url(account,tab='home',**extra):return './?'+urlencode({'account':account,'tab':tab,**extra})
 def form(csrf,action,ident):return '<form method="post" action="./">'+hidden('csrf',csrf)+hidden('action',action)+hidden('account',ident)
 
-def imap_panel(store,coord,ident):
-    listener=getattr(coord,'mail_listener',None)
-    status=listener.status() if listener else {}
-    counts=store.counts(ident);common=store.unassigned_counts();enabled=store.imap_enabled();entry=store.setting('imap_entry')
-    connection={'connected':'Connecté','connecting':'Connexion en cours','disconnected':'Déconnecté','no_token':'Jeton Supervisor absent'}.get(status.get('mail_connection'),'Non démarré')
-    if not enabled:connection='Désactivé'
-    result={'queued':'Ajouté à la file','duplicate':'Doublon ignoré','ignored_or_error':'Ignoré ou erreur','waiting':'En attente'}.get(status.get('mail_result'),'—')
-    reasons={'disabled':'Import désactivé','entry_required_multi':'Identifiant requis en multi-compte','wrong_entry':'Autre intégration','wrong_folder':'Autre dossier','not_initial':'Événement déjà connu','wrong_subject':'Sujet non Bookit','wrong_sender':'Expéditeur non reconnu','invalid_confirmation':'Template ou confirmation invalide','invalid_multi_message':'Format multi-compte invalide','unmapped_account':'Alias sans compte','inbox_full':'File pleine','local_error':'Erreur locale','invalid_event':'Événement invalide'}
-    last=status.get('mail_last_at') or '—';reason=reasons.get(status.get('mail_reason'),'—')
-    return '<article><h2>Import automatique IMAP</h2><p><strong>'+e(connection)+'</strong> · '+e('filtre par identifiant' if entry else 'sans identifiant · rapprochement par réservation')+'</p><div class="fields"><p>Dernier événement : '+e(last)+'</p><p>Dernier résultat : '+e(result)+'</p><p>Motif : '+e(reason)+'</p><p>Événements depuis le démarrage : '+e(status.get('mail_received',0))+'</p><p>Ajoutés depuis le démarrage : '+e(status.get('mail_count',0))+'</p><p>Messages traités (compte) : '+e(counts.get('applied',0))+'</p><p>En attente : '+e(counts.get('pending',0))+'</p><p>À vérifier : '+e(counts.get('review',0))+'</p><p>Non attribués (tous comptes) : '+e(common.get('pending',0))+'</p><p>Ambigus / à vérifier (tous comptes) : '+e(common.get('review',0))+'</p></div><p class="muted">Compteurs de réception globaux ; file persistante du compte sélectionné. Les événements Home Assistant manqués ne sont pas rejoués par Home Assistant. Le rattrapage Gmail est optionnel.</p></article>'
+def sync_button(ident,csrf):
+    return form(csrf,'mail_sync_now',ident)+'<button class="secondary">Synchroniser les mails</button></form>'
+
+def imap_panel(store,coord,ident,csrf):
+    sync=store.mail_sync_config()
+    service=getattr(coord,'mail_sync',None)
+    phase=getattr(service,'phase','waiting') if sync.get('enabled') else 'disabled'
+    label={'ready':'Lecture IMAP opérationnelle','checking':'Lecture en cours','error':'Erreur — nouvelle tentative prévue','paused':'En pause pendant la réservation','disabled':'Non configuré ou désactivé','waiting':'En attente de la première lecture'}.get(phase,'En attente')
+    counts=store.counts(ident);common=store.unassigned_counts()
+    error=store.setting('mail_sync_last_error')
+    return ('<article><h2>Import automatique IMAP</h2><p><strong>'+e(label)+'</strong> · client direct Bookit Auto</p>'
+            '<p>Dernière lecture réussie : '+e(store.setting('mail_sync_last_success','—'))+'</p>'
+            +('<p class="notice">Dernière erreur : '+e(error)+'</p>' if error and sync.get('enabled') else '')
+            +'<div class="fields"><p>Messages traités (compte) : '+e(counts.get('applied',0))+'</p><p>En attente : '+e(counts.get('pending',0))+'</p><p>À vérifier : '+e(counts.get('review',0))+'</p><p>Non attribués (tous comptes) : '+e(common.get('pending',0))+'</p><p>Ambigus / à vérifier (tous comptes) : '+e(common.get('review',0))+'</p></div>'
+            + (sync_button(ident,csrf) if sync.get('enabled') and service else '<a href="'+e(url(ident,'settings'))+'">Configurer l’IMAP direct</a>' if not sync.get('enabled') else '')
+            +'<p class="muted">Lecture seule du dossier Gmail, reprise par UID, une boîte pour tous les comptes.</p></article>')
 
 def mail_audit_panel(store,items):
     config=store.mail_sync_config()
     rows=store.mail_audit_rows(50)
     names={a['id']:a['label'] for a in items}
     stages={'queued':'Ajouté à la file','duplicate':'Doublon reconnu','reference_enriched':'Référence officielle complétée','reference_conflict':'Références incompatibles — à vérifier','assigned':'Compte identifié','applied':'Appliqué','review':'À vérifier','ignored':'Ignoré','scan_complete':'Lecture terminée','connection':'État de la connexion','pending':'Rapprochement en attente','error':'Erreur de lecture','recovered':'Connexion rétablie'}
-    sources={'ha_event':'Home Assistant','gmail_sync':'Gmail · rattrapage','router':'Attribution','reconcile':'Traitement'}
-    parts=['<article><h2>Historique IMAP · tous les comptes</h2><p>Rattrapage Gmail : <strong>'+('Actif' if config.get('enabled') else 'Désactivé')+'</strong> · dernière lecture réussie : '+e(store.setting('mail_sync_last_success','—'))+'</p><details><summary>Dernières étapes ('+e(len(rows))+')</summary>']
+    sources={'ha_event':'Ancien import HA (historique)','gmail_sync':'IMAP Bookit Auto','router':'Attribution','reconcile':'Traitement'}
+    parts=['<article><h2>Historique IMAP · tous les comptes</h2><p>IMAP direct : <strong>'+('Actif' if config.get('enabled') else 'Désactivé')+'</strong> · dernière lecture réussie : '+e(store.setting('mail_sync_last_success','—'))+'</p><details><summary>Dernières étapes ('+e(len(rows))+')</summary>']
     for row in rows:
         d=row['detail'];description=' · '.join(str(d[k]) for k in ('kind','day','start','end','label','reason','exception_type','messages','uid','state') if k in d)
         parts.append('<div class="line"><div><strong>'+e(stages.get(row['stage'],row['stage']))+' · '+e(sources.get(row['source'],row['source']))+'</strong><p>'+e(row['at'])+' · '+e(names.get(row['account'],'—'))+'</p><small>'+e(description)+('</small><small>Réf. '+e(row['ref'][:12]) if row['ref'] else '')+'</small></div></div>')
@@ -383,8 +389,8 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
     elif tab=='accounts':
         parts.append(header('Comptes','Administration locale. Un compte Bookit par étudiant, avec son accord.'))
         for item in items:
-            parts.append('<article><h2>'+e(item['label'])+(' · prioritaire' if item['owner'] else '')+'</h2>'+form(csrf,'identity',item['id'])+field('label','Nom affiché',item['label'],extra='required')+field('username','Identifiant ULiège',item['raw'].get('username',''),extra='required')+field('seat_url','Place principale (unique)',item['raw'].get('seat_url',''),extra='required')+field('password','Nouveau mot de passe (vide = inchangé)','','password','autocomplete="new-password"')+field('email','Ancien alias IMAP (facultatif, non utilisé pour attribuer)',item['email'] or '', 'email')+switch('consent_reviewed','Le titulaire a accepté le consentement officiel',item['raw'].get('consent_reviewed'))+'<button>Enregistrer le compte</button></form></article>')
-        parts.append('<article><h2>Ajouter un compte</h2>'+form(csrf,'identity','')+field('label','Nom affiché',extra='required')+field('username','Identifiant ULiège',extra='required')+field('seat_url','Place principale (ID ou lien, unique)',extra='required')+field('password','Mot de passe','','password','required autocomplete="new-password"')+field('email','Ancien alias IMAP (facultatif, non utilisé pour attribuer)','','email')+switch('consent_reviewed','Le titulaire a accepté le consentement officiel')+'<button>Ajouter en pause</button></form></article>')
+            parts.append('<article><h2>'+e(item['label'])+(' · prioritaire' if item['owner'] else '')+'</h2>'+form(csrf,'identity',item['id'])+field('label','Nom affiché',item['label'],extra='required')+field('username','Identifiant ULiège',item['raw'].get('username',''),extra='required')+field('seat_url','Place principale (unique)',item['raw'].get('seat_url',''),extra='required')+field('password','Nouveau mot de passe (vide = inchangé)','','password','autocomplete="new-password"')+switch('consent_reviewed','Le titulaire a accepté le consentement officiel',item['raw'].get('consent_reviewed'))+'<button>Enregistrer le compte</button></form></article>')
+        parts.append('<article><h2>Ajouter un compte</h2>'+form(csrf,'identity','')+field('label','Nom affiché',extra='required')+field('username','Identifiant ULiège',extra='required')+field('seat_url','Place principale (ID ou lien, unique)',extra='required')+field('password','Mot de passe','','password','required autocomplete="new-password"')+switch('consent_reviewed','Le titulaire a accepté le consentement officiel')+'<button>Ajouter en pause</button></form></article>')
     elif tab=='settings':
         parts.append(header('Réglages','Réservations, présence, import centralisé et Home Assistant.'))
         parts.append('<article><h2>Réservation automatique · tous les comptes</h2>'+form(csrf,'booking_trigger',ident)+field('trigger','Première interrogation (heure : minute : seconde)',store.booking_trigger(),'time','step="1" min="21:00:00" required')+'<p class="muted">Heure commune du planning récurrent, y compris les horaires ajustés du calendrier. Les demandes immédiates ne dépendent pas de cette heure.</p><button>Enregistrer pour tous les comptes</button></form></article>')
@@ -393,16 +399,25 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
         parts.append('<article><h2>Implantations et zones GPS</h2><p class="muted">ID de bibliothèque (lid) du site officiel. Une référence par bibliothèque : zone de contrôle GPS et coordonnées utilisées en mode fixe. Implantation inconnue = aucun check-in automatique.</p>')
         for lid,site in store.catalogue().items():parts.append('<div class="line"><strong>'+e(site['name'])+'</strong><small>lid '+e(lid)+' · '+e(site['latitude'])+', '+e(site['longitude'])+' · rayon '+e(site['radius'])+' m</small></div>')
         parts.append(form(csrf,'library',ident)+field('lid','Identifiant Bookit',extra='required')+field('name','Nom exact dans les e-mails',extra='required')+'<div class="fields">'+field('lat','Latitude du site',kind='number',extra='step="any" required')+field('lon','Longitude du site',kind='number',extra='step="any" required')+field('radius','Rayon (m)',120,'number','min="25" max="500" required')+'</div><button>Ajouter / mettre à jour</button></form></article>')
-        parts.append('<article><h2>Boîte centralisée & MQTT</h2>'+form(csrf,'settings',ident)+switch('imap_enabled','Activer l’import IMAP',store.imap_enabled())+field('entry','Identifiant IMAP (facultatif)',store.setting('imap_entry'))+switch('imap_forwarded','Autoriser les mails transférés du dossier bookit de confiance',store.setting('imap_forwarded')=='on')+switch('mqtt','Publier les capteurs MQTT',store.setting('mqtt')=='on')+'<p class="muted">Une seule boîte, attribution par date, lieu, place et horaires. Aucun alias requis. Autoriser les transferts uniquement si le dossier bookit est alimenté par des règles de confiance. Réglages appliqués sans redémarrage.</p><button>Enregistrer</button></form></article>')
         sync=store.mail_sync_config()
-        parts.append('<article><h2>Rattrapage Gmail (facultatif)</h2><p class="muted">Conserve les événements Home Assistant et vérifie les messages du même dossier en lecture seule, toutes les minutes. Utile si plusieurs mails arrivent ensemble ou après un redémarrage. Uniquement Gmail avec mot de passe d’application ; aucun message déplacé, supprimé ou marqué comme lu.</p>'+form(csrf,'mail_sync',ident)+switch('enabled','Activer le rattrapage',sync.get('enabled'))+field('email','Adresse Gmail',sync.get('email',''),'email')+field('folder','Dossier IMAP exact',sync.get('folder','Bookit'))+field('password','Mot de passe d’application Gmail (vide = conserver)',kind='password',extra='autocomplete="new-password"')+'<button>Enregistrer</button></form></article>')
+        parts.append('<article><h2>Import IMAP direct · tous les comptes</h2><p class="muted">Une seule boîte Gmail, en lecture seule. Les confirmations et annulations sont attribuées par date, lieu, place et horaires. Aucun identifiant d’intégration Home Assistant ni template nécessaire.</p>'
+                     +('' if sync.get('enabled') else '<p class="notice">Configurez et activez cette boîte pour recevoir automatiquement les codes et références d’annulation.</p>')
+                     +form(csrf,'mail_sync',ident)+switch('enabled','Activer l’import IMAP direct',sync.get('enabled'))
+                     +field('email','Adresse Gmail',sync.get('email',''),'email')+field('folder','Dossier IMAP exact',sync.get('folder','Bookit'))
+                     +field('password','Mot de passe d’application Gmail (vide = conserver)',kind='password',extra='autocomplete="new-password"')
+                     +switch('forwarded','Autoriser les mails transférés du dossier de confiance',store.setting('mail_forwarded')=='on')
+                     +'<button>Enregistrer</button></form>'
+                     +(sync_button(ident,csrf) if sync.get('enabled') and getattr(coord,'mail_sync',None) else '')
+                     +'</article>')
+        parts.append('<article><h2>Home Assistant · MQTT</h2>'+form(csrf,'settings',ident)+switch('mqtt','Publier les capteurs MQTT',store.setting('mqtt')=='on')+'<button>Enregistrer</button></form></article>')
+
     else:
         parts.append(header('Diagnostics','Rapports et temps de réponse — aucune donnée de session.'))
         parts.append(watch_diagnostics(ident,root,now))
         parts.append(recovery_panel(root,now))
         parts.append(incidents_panel(store,items,ident,now,csrf=csrf))
         parts.append('<article><h2>Exporter les diagnostics</h2><p>Tous les rapports conservés de tous les comptes, séparés par compte dans une seule archive. Ni identifiants de connexion, ni fichiers de codes, ni sessions.</p><a class="button secondary" href="./?export=reports">Télécharger tous les diagnostics (ZIP)</a></article>')
-        parts.append(imap_panel(store,coord,ident))
+        parts.append(imap_panel(store,coord,ident,csrf))
         parts.append(mail_audit_panel(store,items))
         parts.append('<article><details><summary><strong>Historique des rapports · compte sélectionné</strong></summary>')
         for p in sorted((root/'reports').glob('*.json'),reverse=True)[:30]:
@@ -433,7 +448,7 @@ def mutate(store,coord,f):
         elif not ident:raise ValueError('primary_required')
         if f.get('password'):raw['password']=f['password']
         if not raw.get('password'):raise ValueError('password')
-        return coord.save(ident,f['label'],f.get('email',''),raw),'accounts'
+        return coord.save(ident,f['label'],f.get('email',a['email'] or '' if a else ''),raw),'accounts'
     if a is None:raise ValueError('account')
     if action in ('incident_dismiss','incidents_dismiss_all'):
         tab=f.get('return_tab','diagnostics')
@@ -485,11 +500,16 @@ def mutate(store,coord,f):
                 recovery.cancel_changed(store.root_for(account['id']),cfg,now)
         return ident,'settings'
     if action=='mail_sync':
-        store.set_mail_sync(f.get('enabled')=='1',f.get('email',''),f.get('password',''),f.get('folder','Bookit'));return ident,'settings'
+        store.set_mail_sync(f.get('enabled')=='1',f.get('email',''),f.get('password',''),f.get('folder','Bookit'),f.get('forwarded')=='1')
+        service=getattr(coord,'mail_sync',None)
+        if service:service.request()
+        return ident,'settings'
+    if action=='mail_sync_now':
+        service=getattr(coord,'mail_sync',None)
+        if not service or not store.mail_sync_config().get('enabled'):raise ValueError('mail_sync_disabled')
+        service.request();return ident,'diagnostics'
     if action=='settings':
-        entry=f.get('entry','').strip()
-        if entry and not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',entry):raise ValueError('entry')
-        store.set_setting('imap_entry',entry);store.set_setting('imap_enabled','on' if f.get('imap_enabled')=='1' else 'off');store.set_setting('imap_forwarded','on' if f.get('imap_forwarded')=='1' else 'off');store.set_setting('mqtt','on' if f.get('mqtt')=='1' else 'off');return ident,'settings'
+        store.set_setting('mqtt','on' if f.get('mqtt')=='1' else 'off');return ident,'settings'
     if action=='plan':
         for k in ('mode','start','end','saturday_start','saturday_end','sunday_start','sunday_end'):raw[k]=f[k]
         if 'seat_url' in f:raw['seat_url']=f['seat_url']
@@ -599,7 +619,7 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 path=store.root_for(ident)/'reports'/name
                 if not report_web.read_report(path):return self.reply(404,b'Not found')
                 return self.reply(200,path.read_bytes(),'application/json')
-            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'duplicate_day_primary':'Cette place principale est déjà prévue pour un autre compte sur un créneau chevauchant.','calendar_locked':'Modification impossible pendant une réservation ou sa reprise, ou pour une date passée.','ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'checkout_started':'Check-out demandé. Actualisez le calendrier pour voir le résultat.', 'checkout_unavailable':'Check-out impossible : vérifiez le code, la réservation en cours ou son état précédent.', 'cancellation_started':'Annulation demandée. Actualisez le calendrier pour voir le résultat.', 'cancellation_unavailable':'Annulation impossible : vérifiez la réservation, son lien et son horaire.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage non expirée : fin au moins 30 minutes après le dernier début et première vérification avant l’échéance.', 'watch_saved':'Surveillance enregistrée. Consultez la prochaine vérification dans le calendrier.', 'watch_updated':'Surveillance modifiée et enregistrée.', 'watch_stopped':'Surveillance arrêtée.', 'watch_restarted':'Surveillance réactivée. Les nouveaux paramètres sont enregistrés.', 'watch_deleted':'Surveillance supprimée du calendrier. Les journaux sont conservés.', 'incident_cleared':'Alerte effacée. Rapport conservé.', 'incidents_cleared':'Alertes effacées pour tous les comptes. Rapports conservés.', 'watch_stale':'La surveillance a changé depuis l’affichage. Actualisez le calendrier.', 'invalid_favorites':'Indiquez entre 1 et 100 places au total.', 'duplicate_seats':'La liste contient des IDs en double.', 'duplicate_primary':'Cette place principale est déjà affectée à un autre compte. Choisissez une place principale différente.', 'primary_required':'Renseignez une place principale unique pour le nouveau compte.', 'invalid_seat_url':'ID ou lien de place invalide.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
+            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'duplicate_day_primary':'Cette place principale est déjà prévue pour un autre compte sur un créneau chevauchant.','calendar_locked':'Modification impossible pendant une réservation ou sa reprise, ou pour une date passée.','ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'mail_sync_requested':'Synchronisation demandée (après la fenêtre de réservation ou le délai de reprise si nécessaire).', 'checkout_started':'Check-out demandé. Actualisez le calendrier pour voir le résultat.', 'checkout_unavailable':'Check-out impossible : vérifiez le code, la réservation en cours ou son état précédent.', 'cancellation_started':'Annulation demandée. Actualisez le calendrier pour voir le résultat.', 'cancellation_unavailable':'Annulation impossible : vérifiez la réservation, son lien et son horaire.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage non expirée : fin au moins 30 minutes après le dernier début et première vérification avant l’échéance.', 'watch_saved':'Surveillance enregistrée. Consultez la prochaine vérification dans le calendrier.', 'watch_updated':'Surveillance modifiée et enregistrée.', 'watch_stopped':'Surveillance arrêtée.', 'watch_restarted':'Surveillance réactivée. Les nouveaux paramètres sont enregistrés.', 'watch_deleted':'Surveillance supprimée du calendrier. Les journaux sont conservés.', 'incident_cleared':'Alerte effacée. Rapport conservé.', 'incidents_cleared':'Alertes effacées pour tous les comptes. Rapports conservés.', 'watch_stale':'La surveillance a changé depuis l’affichage. Actualisez le calendrier.', 'invalid_favorites':'Indiquez entre 1 et 100 places au total.', 'duplicate_seats':'La liste contient des IDs en double.', 'duplicate_primary':'Cette place principale est déjà affectée à un autre compte. Choisissez une place principale différente.', 'primary_required':'Renseignez une place principale unique pour le nouveau compte.', 'invalid_seat_url':'ID ou lien de place invalide.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
             except (ValueError,OSError,sqlite3.Error):return self.reply(503,b'Local state unavailable')
         def do_POST(self):
             if self.client_address[0]!=trusted_ip:return self.reply(403,b'Forbidden')
@@ -613,14 +633,14 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 if not hmac.compare_digest(f.get('csrf',''),csrf):return self.reply(403,b'Forbidden')
                 with coord.lock:ident,tab=mutate(store,coord,f)
                 extra={'day':f['date']} if tab=='planning' and (f['action'] in ('calendar_seats_save','calendar_seats_reset','calendar_save','calendar_reset','edit_job_hours','book_now','checkout_booking','cancel_booking','cancel_now','watch_start','watch_update','watch_stop','watch_restart','watch_delete') or f.get('calendar')=='1') else {}
-                return self.reply(303,location=url(ident,tab,notice={'book_now':'queued','checkout_booking':'checkout_started','cancel_booking':'cancellation_started','watch_start':'watch_saved','watch_update':'watch_updated','watch_stop':'watch_stopped','watch_restart':'watch_restarted','watch_delete':'watch_deleted','incident_dismiss':'incident_cleared','incidents_dismiss_all':'incidents_cleared'}.get(f['action'],'ok'),**extra)+('#calendar' if extra else ''))
+                return self.reply(303,location=url(ident,tab,notice={'mail_sync_now':'mail_sync_requested','book_now':'queued','checkout_booking':'checkout_started','cancel_booking':'cancellation_started','watch_start':'watch_saved','watch_update':'watch_updated','watch_stop':'watch_stopped','watch_restart':'watch_restarted','watch_delete':'watch_deleted','incident_dismiss':'incident_cleared','incidents_dismiss_all':'incidents_cleared'}.get(f['action'],'ok'),**extra)+('#calendar' if extra else ''))
             except (ValueError,KeyError,TypeError,OSError,sqlite3.Error) as exc:
                 if 'f' in locals() and f.get('action') in ('book_now','checkout_booking','cancel_booking','cancel_now','calendar_seats_save','calendar_seats_reset','calendar_save','calendar_reset','edit_job_hours','watch_start','watch_update','watch_stop','watch_restart','watch_delete') and f.get('date'):
                     code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('checkout_unavailable','cancellation_unavailable','instant_closed','instant_interval','recovery_near','schedule_near','account_busy','consent_required','watch_exists','watch_stale','watch_interval','invalid_favorites','duplicate_seats','invalid_seat_url','duplicate_day_primary','calendar_locked') else 'error'
                     return self.reply(303,location=url(f.get('account','owner'),'planning',day=f['date'],notice=code)+'#calendar')
                 if 'f' in locals() and f.get('action') in ('incident_dismiss','incidents_dismiss_all'):
                     return self.reply(303,location=url(f.get('account','owner'),'home' if f.get('return_tab')=='home' else 'diagnostics',notice='error'))
-                if 'f' in locals() and f.get('action')=='mail_sync':
+                if 'f' in locals() and f.get('action') in ('mail_sync','mail_sync_now'):
                     return self.reply(303,location=url(f.get('account','owner'),'settings',notice='error'))
                 if 'f' in locals() and f.get('action')=='seats':
                     code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('invalid_favorites','duplicate_seats','invalid_seat_url','duplicate_primary','duplicate_day_primary') else 'error'

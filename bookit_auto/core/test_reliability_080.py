@@ -89,21 +89,20 @@ class Reliability(TestCase):
             with self.subTest(data=data),self.assertRaises(ValueError):haos.options(data)
 
     def test_mail_queue_waits_without_overwriting_existing_code(self):
-        from test_mail_import import event, row, TODAY
+        import accounts,mail_v1
+        from test_mail_import import row, parsed
         with TemporaryDirectory() as d:
-            root=Path(d);gate=Lock();listener=mail_import.Listener(root,gate)
-            obj={'type':'event','id':1,'event':{'event_type':'imap_content','data':event()}}
-            with patch('mail_import.datetime') as t:
-                t.now.return_value=self.now.replace(day=TODAY.day)
-                with gate:
-                    listener.handle(obj)
-                    self.assertEqual(listener.status()['mail_pending'],1)
-                row(root)
-                listener.process_pending()
-                self.assertEqual(listener.status()['mail_pending'],0)
-                self.assertEqual(listener.status()['mail_result'],'imported')
-                self.assertNotIn('AB12',repr(listener.status()))
-                self.assertEqual(booking_history.read_code(root,'2026-12-13'),'AB12')
+            root=Path(d);db=accounts.Store(root)
+            msg=parsed();db.enqueue('owner',msg,source='gmail_sync')
+            self.assertEqual(len(db.pending('owner')),1)
+            row(root)
+            mid,payload=db.pending('owner')[0]
+            self.assertEqual(mail_v1.reconcile(root,payload),'applied')
+            db.finish_mail(mid,'applied')
+            self.assertEqual(db.pending('owner'),[])
+            self.assertEqual(booking_history.read_code(root,'2026-12-13'),'AB12')
+            self.assertEqual(mail_v1.reconcile(root,{**payload,'code':'ZZ99'}),'review')
+            self.assertEqual(booking_history.read_code(root,'2026-12-13'),'AB12')
 
     def test_dashboard_actual_selected_interval(self):
         r={'mode':'diagnostic','complete':True,'events':[{'test':'run_started','start':None,'end':None},{'test':'selected_slot','start':'09:00','end':'09:30'},{'test':'bookit_checkout_ready','result':'success'}]}

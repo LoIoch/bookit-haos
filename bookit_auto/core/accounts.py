@@ -21,7 +21,7 @@ EMAIL=re.compile(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+')
 DEFAULT={'mode':'idle','username':'','password':'','seat_url':'159820','trigger':'21:00','booking_days_ahead':4,
          'start':'08:00','end':'22:00','saturday_start':'09:00','saturday_end':'18:00','sunday_start':'09:00','sunday_end':'18:00',
          'consent_reviewed':False,'auto_checkin':False,'location_mode':'gps','location_entity':'','log_retention':100,'scheduled_jobs':[],
-         'mail_import_enabled':False,'mail_entry_id':'',**{d:False for d in configuration.DAY_KEYS}}
+         **{d:False for d in configuration.DAY_KEYS}}
 
 def validate(raw):
     cfg=configuration.options(raw,library_fixed=True)
@@ -96,15 +96,21 @@ class Store:
                 raw['previous_mode']=raw.get('mode','idle');raw['mode']='idle'
                 if legacy and not raw.get('migration_notice'):raw['migration_notice']='review_required'
                 login=raw.get('username','').strip().casefold()
-                if raw.get('mail_import_enabled') and raw.get('mail_entry_id'):
-                    c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)',('imap_entry',raw['mail_entry_id']))
-                    c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)',('legacy_mail_entry',raw['mail_entry_id']))
                 c.execute('INSERT INTO accounts VALUES (?,?,?,?,?,?)',('owner','Mon compte',1,login,None,self.encrypt(raw)))
             if not c.execute('SELECT 1 FROM settings WHERE key=?',(GLOBAL_TRIGGER_KEY,)).fetchone():
                 owner=c.execute('SELECT config FROM accounts WHERE owner=1').fetchone()
                 try:trigger=global_trigger(self.decrypt(owner['config']).get('trigger','21:00'))
                 except ValueError:trigger='21:00:00'
                 c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)',(GLOBAL_TRIGGER_KEY,trigger))
+            # Retire only old HA event settings; preserve the encrypted direct-mail
+            # configuration, forwarding preference, cursor, journal and inbox.
+            c.execute("INSERT OR IGNORE INTO settings(key,value) SELECT 'mail_forwarded',value FROM settings WHERE key='imap_forwarded'")
+            c.execute("DELETE FROM settings WHERE key IN ('imap_enabled','imap_entry','legacy_mail_entry','imap_forwarded')")
+            for row in c.execute('SELECT id,config FROM accounts').fetchall():
+                raw=self.decrypt(row['config'])
+                if 'mail_import_enabled' in raw or 'mail_entry_id' in raw:
+                    raw.pop('mail_import_enabled',None);raw.pop('mail_entry_id',None)
+                    c.execute('UPDATE accounts SET config=? WHERE id=?',(self.encrypt(raw),row['id']))
     @contextmanager
     def connect(self):
         c=sqlite3.connect(self.db,timeout=5);c.row_factory=sqlite3.Row
@@ -128,6 +134,7 @@ class Store:
     def save(self,ident,label,email,raw):
         # Per-account writes cannot change the installation-wide trigger.
         raw={**raw,'trigger':self.booking_trigger()}
+        raw.pop('mail_import_enabled',None);raw.pop('mail_entry_id',None)
         cfg=validate(raw)
         primary=cfg['ids']['seat_id']
         label=label.strip();email=email.strip().casefold() or None
@@ -222,10 +229,6 @@ class Store:
         with self.connect() as c:
             if account is None:return dict(c.execute('SELECT state,count(*) FROM inbox GROUP BY state').fetchall())
             return dict(c.execute('SELECT state,count(*) FROM inbox WHERE account=? GROUP BY state',(account,)).fetchall())
-    def imap_enabled(self):
-        explicit=self.setting('imap_enabled')
-        if explicit:return explicit=='on'
-        return bool(self.setting('imap_entry') or any(a['owner'] and a['raw'].get('mail_import_enabled') for a in self.list()))
     def catalogue(self):return libraries.validate(json.loads(self.setting('libraries',json.dumps(libraries.DEFAULT))))
     def setting(self,key,default=''):
         with self.connect() as c:r=c.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()
@@ -236,7 +239,7 @@ class Store:
     def mail_sync_config(self):
         value=self.setting('mail_sync_config')
         return self.decrypt(value.encode()) if value else {}
-    def set_mail_sync(self,enabled,email,password,folder):
+    def set_mail_sync(self,enabled,email,password,folder,forwarded=None):
         old=self.mail_sync_config()
         email=email.strip().casefold();folder=folder.strip()
         password=password.replace(' ','') if password else (old.get('password','') if old.get('email')==email else '')
@@ -244,5 +247,6 @@ class Store:
         new={'enabled':enabled,'email':email,'password':password,'folder':folder}
         with self.connect() as c:
             c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('mail_sync_config',self.encrypt(new).decode()))
+            if forwarded is not None:c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('mail_forwarded','on' if forwarded else 'off'))
             if any(old.get(k)!=new[k] for k in ('email','folder')):
-                c.execute("DELETE FROM settings WHERE key IN ('mail_sync_cursor','mail_sync_last_success')")
+                c.execute("DELETE FROM settings WHERE key IN ('mail_sync_cursor','mail_sync_last_success','mail_sync_last_error')")

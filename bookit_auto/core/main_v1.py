@@ -17,10 +17,9 @@ def main():
             try:report_web.initialize_incidents(store.root_for(account['id']))
             except (OSError,ValueError):print('Index des incidents indisponible',flush=True)
         coord=coordinator.Coordinator(store)
-        coord.mail_listener=mail_v1.Listener(store)
-        coord.mail_listener.start()
-        coord.mail_listener.start_router(coord.stop)
-        mail_sync.start(store,coord.stop)
+        router=mail_v1.Router(store)
+        router.start(coord.stop)
+        coord.mail_sync=mail_sync.start(store,coord.stop,router=router)
         coord.start();mqtt_v1.start(store,coord.stop)
         def stop(*_):raise KeyboardInterrupt
         signal.signal(signal.SIGTERM,stop)

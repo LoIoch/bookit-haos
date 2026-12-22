@@ -1,3 +1,10 @@
+# 1.0.0-beta.24
+
+- Import IMAP direct Gmail comme unique source automatique : retrait de l'écouteur d'événements Home Assistant, des réglages d'entrée IMAP et du template. Le client lit tous les nouveaux UID, indépendamment des arrivées simultanées.
+- Migration non destructive : codes, historique, file d'import, références de réservation, configuration directe et curseur conservés ; reprise de la permission de transfert existante. Les installations qui utilisaient uniquement IMAP HA doivent configurer le client direct.
+- Bouton de synchronisation dans Diagnostics, lecture demandée après réservation confirmée ou incertaine, cadence normale d'une minute ; fenêtre critique de réservation et backoff maintenus. Lecture seule et diagnostics sans corps de mail ni secrets.
+- 334 tests hors ligne réussis, notamment migration et import groupé multi-compte. Validation réelle sur Gmail/HAOS encore à faire. Aucune modification de la configuration de Home Assistant elle-même.
+
 # 1.0.0-beta.23
 
 - Check-out réel explicite d'une réservation en cours depuis l'accueil ou le calendrier, avec le code de réservation existant ; vérification préalable du formulaire officiel, sans utilisation de coordonnées fictives ni connexion au compte.

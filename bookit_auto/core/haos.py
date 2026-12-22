@@ -11,11 +11,11 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for, for_day, seats_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.23'
+VERSION = '1.0.0-beta.24'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
-import seat_resolver, manual_test, threading, checkin, ha_location, mail_import
+import seat_resolver, manual_test, threading, checkin, ha_location
 
 class Cache:
     # Encryption is derived from the configured password; no independent key file.
@@ -466,8 +466,6 @@ def serve(root):
         print('Configuration invalide : vérifier les options, puis redémarrer.',flush=True)
         while True:clock.sleep(30)
     gate=threading.Lock()
-    mail=mail_import.Listener(root,gate,cfg['mail_entry_id']) if cfg['mail_import_enabled'] else None
-    if mail is not None:mail.start()
     def manual_submit(form):
         now=datetime.now(TZ)
         if not cfg['username'] or not cfg['password']:return 'credentials_required'
@@ -505,7 +503,7 @@ def serve(root):
         if not gate.acquire(False):return 'busy'
         try:return booking_history.set_code(root,form)
         finally:gate.release()
-    def status():return {**public_status(cfg,root),'busy':gate.locked(),'location_status':location_status,'location_checked_at':location_checked_at,**(mail.status() if mail is not None else {'mail_connection':'disabled'})}
+    def status():return {**public_status(cfg,root),'busy':gate.locked(),'location_status':location_status,'location_checked_at':location_checked_at}
     report_web.start(root,status,manual_submit,location_test,live_checkin,save_code)
     print('Bookit Auto '+VERSION+' | mode '+cfg['mode']+' | Europe/Brussels',flush=True)
     if cfg['mode']=='diagnostic':

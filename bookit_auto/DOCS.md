@@ -1,6 +1,10 @@
 # Configuration
 
-Les options HAOS historiques ont été retirées. Migrer une version 0.x via beta.1–beta.3 avant d’installer beta.4. Utiliser ensuite l’interface Ingress pour tous les réglages métier. Vérifier la configuration et activer explicitement le planning après migration. Les autres comptes sont ajoutés en pause. Les données restent dans `/data/bookit` ; protéger ce volume et les sauvegardes. Le check-in automatique propose le GPS récent ou les coordonnées de la bibliothèque réservée, configurées une fois par lid en mode explicite. Une position fixe ne prouve pas la présence effective. Pas de check-out HTTP ou de modification de réservation dans cette bêta. Voir le README et MIGRATION du dépôt.
+Les options HAOS historiques ont été retirées. Migrer une version 0.x via beta.1–beta.3 avant d’installer beta.4. Utiliser ensuite l’interface Ingress pour tous les réglages métier. Vérifier la configuration et activer explicitement le planning après migration. Les autres comptes sont ajoutés en pause. Les données restent dans `/data/bookit` ; protéger ce volume et les sauvegardes. Le check-in automatique propose le GPS récent ou les coordonnées de la bibliothèque réservée, configurées une fois par lid en mode explicite. Une position fixe ne prouve pas la présence effective. Check-out individuel et annulation future disponibles dans les conditions décrites au README ; remplacement de réservation à venir. Voir le README et MIGRATION du dépôt.
+
+### Import IMAP direct (beta.24)
+
+Dans Réglages, activer le client Gmail direct, configurer la boîte et le dossier dédié, puis vérifier la dernière lecture dans Diagnostics. Les installations qui utilisaient déjà le client direct conservent leurs réglages. L'intégration IMAP Home Assistant, son template et son identifiant ne sont plus utilisés par Bookit Auto. Les codes, références et messages déjà importés sont conservés. Une fois la lecture directe validée, supprimer l'intégration HA uniquement si aucun autre usage n'en dépend.
 
 ### Alertes et historique
 

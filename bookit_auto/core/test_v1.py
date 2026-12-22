@@ -24,9 +24,6 @@ def guard(root,day=DAY,state='submitted_or_unknown',seat=159820,lid=878,start='0
 
 def payload(**kw):return dict(kind='confirmation',day=DAY,start='08:00',end='22:00',label='ROUGE-059',code='TEST1',library='Santé - CHU',**kw)
 
-def event(email='owner@example.invalid',subject='Réservation effectuée',**kw):
-    data={'account':email,'place':'ROUGE-059','library':'Santé - CHU','horaire':'08:00 - 22:00 lundi 14 décembre 2026','code':'TEST1',**kw}
-    return {'type':'event','id':1,'event':{'event_type':'imap_content','data':{'entry_id':'test-entry','folder':'bookit','initial':True,'subject':'ULiège Library - '+subject,'custom':json.dumps(data)}}}
 
 class FakePool:
     def __init__(self):self.calls=[]
@@ -97,41 +94,40 @@ class V1(unittest.TestCase):
     def test_worker_failure_keeps_claim(self):
         s=self.store();self.owner(s);pool=FakePool();c=coordinator.Coordinator(s,pool);c.tick(NOW);pool.calls[0][1].set_exception(RuntimeError());c.tick(NOW);self.assertEqual(len(pool.calls),1)
     def test_mail_routing_and_dedupe_persistent(self):
-        s=self.store();self.owner(s);friend=self.friend(s);l=mail_v1.Listener(s,'test-entry');obj=event('friend@example.invalid');l.handle(obj);l.handle(obj)
-        l.handle(event('unknown@example.invalid'));s2=accounts.Store(self.root);guard(s2.root_for(friend),state='confirmed')
-        self.assertEqual(len(s2.pending(None)),1);mail_v1.Listener(s2,'test-entry').route_pending()
+        s=self.store();self.owner(s);friend=self.friend(s)
+        self.assertTrue(s.enqueue(None,payload(),source='gmail_sync'))
+        self.assertFalse(s.enqueue(None,payload(),source='gmail_sync'))
+        s2=accounts.Store(self.root);guard(s2.root_for(friend),state='confirmed')
+        self.assertEqual(len(s2.pending(None)),1);mail_v1.Router(s2).route_pending()
         self.assertEqual(s2.pending('owner'),[]);self.assertEqual(len(s2.pending(friend)),1);self.assertEqual(s2.pending(friend)[0][1]['code'],'TEST1')
-    def test_mail_wrong_entry_rejected(self):
-        s=self.store();self.owner(s);l=mail_v1.Listener(s,'wrong');l.handle(event());self.assertEqual(s.counts(),{})
-    def test_legacy_imap_no_entry_after_migration(self):
-        s=self.store(raw(mail_import_enabled=True,mail_entry_id=''));l=mail_v1.Listener(s)
-        obj=event();d=obj['event']['data'];d.pop('entry_id');d['sender']='Book it <alerts@mail.libcal.com>';d['custom']={'type':'bookit_reservation','code':['TEST1'],'lieu':['Santé – CHU ROUGE-059'],'horaire':['08:00 - 22:00 lundi 14 décembre 2026']}
-        with patch.object(mail_v1,'datetime') as clock:
-            clock.now.return_value=NOW;l.handle(obj);l.handle(obj)
-            self.assertEqual(l.last,'duplicate');self.assertEqual(l.count,1);self.assertEqual(l.received,2)
-            self.assertEqual(s.pending('owner')[0][1]['code'],'TEST1')
-            s.set_setting('imap_entry','other');l.handle(obj);self.assertEqual(l.reason,'wrong_entry')
-            s.set_setting('imap_entry','');d['sender']='other@example.invalid';l.handle(obj);self.assertEqual(l.reason,'wrong_sender')
-            d['sender']='alerts@mail.libcal.com';self.friend(s);l.handle(obj);self.assertEqual(l.last,'queued');self.assertEqual(len(s.pending(None)),1)
+    def test_legacy_imap_configuration_is_retired(self):
+        s=self.store(raw(mail_import_enabled=True,mail_entry_id='old-entry'))
+        self.assertNotIn('mail_entry_id',s.list()[0]['raw'])
+        self.assertNotIn('mail_import_enabled',s.list()[0]['raw'])
+        self.assertEqual(s.setting('imap_entry'),'')
     @patch.object(mail_v1,'datetime',wraps=datetime)
     def test_anonymous_forward_waits_then_routes_exact_seat(self,mail_clock):
         mail_clock.now.return_value=NOW
-        s=self.store();self.owner(s);friend=self.friend(s);s.set_setting('imap_enabled','on');s.set_setting('imap_forwarded','on');l=mail_v1.Listener(s)
-        obj=event(place='ROUGE-060');d=obj['event']['data'];d.pop('entry_id');d['sender']='friend@example.invalid';custom=json.loads(d['custom']);custom.pop('account');d['custom']=custom
-        l.handle(obj);l.handle(obj);self.assertEqual(l.last,'duplicate');self.assertEqual(len(s.pending(None)),1)
-        guard(self.root,state='confirmed');l.route_pending();self.assertEqual(len(s.pending(None)),1)
-        guard(s.root_for(friend),seat=159821,state='confirmed');l.route_pending();self.assertEqual(s.pending(None),[]);self.assertEqual(s.pending('owner'),[])
+        s=self.store();self.owner(s);friend=self.friend(s);router=mail_v1.Router(s)
+        msg={**payload(),'label':'ROUGE-060'}
+        self.assertTrue(s.enqueue(None,msg,source='gmail_sync'));self.assertFalse(s.enqueue(None,msg,source='gmail_sync'))
+        self.assertEqual(len(s.pending(None)),1)
+        guard(self.root,state='confirmed');router.route_pending();self.assertEqual(len(s.pending(None)),1)
+        guard(s.root_for(friend),seat=159821,state='confirmed');router.route_pending();self.assertEqual(s.pending(None),[]);self.assertEqual(s.pending('owner'),[])
         mid,msg=s.pending(friend)[0];self.assertEqual(mail_v1.reconcile(s.root_for(friend),msg),'applied');self.assertEqual(haos.booking_history.read_code(s.root_for(friend),DAY),'TEST1')
     def test_anonymous_ambiguous_never_assigned(self):
         s=self.store();self.owner(s);friend=self.friend(s);guard(self.root,state='confirmed');guard(s.root_for(friend),state='confirmed')
-        s.enqueue(None,payload());mail_v1.Listener(s,'test-entry').route_pending();self.assertEqual(s.unassigned_counts(),{'review':1});self.assertEqual(s.pending('owner'),[]);self.assertEqual(s.pending(friend),[])
+        s.enqueue(None,payload());mail_v1.Router(s).route_pending();self.assertEqual(s.unassigned_counts(),{'review':1});self.assertEqual(s.pending('owner'),[]);self.assertEqual(s.pending(friend),[])
     def test_anonymous_unknown_metadata_defers(self):
         s=self.store();self.owner(s);friend=self.friend(s);guard(self.root,state='confirmed');guard(s.root_for(friend),seat=159999,state='confirmed')
         self.assertEqual(mail_v1.match_account(s,payload(),resolve=lambda seat,lid:'ROUGE-059' if seat==159820 else None,today=DAY),(None,'pending'))
     def test_forward_requires_trusted_folder_opt_in(self):
-        s=self.store();self.owner(s);self.friend(s);s.set_setting('imap_enabled','on');l=mail_v1.Listener(s)
-        obj=event();d=obj['event']['data'];d['sender']='friend@example.invalid';d.pop('entry_id');l.handle(obj);self.assertEqual(l.reason,'wrong_sender')
-        s.set_setting('imap_forwarded','on');d['folder']='INBOX';l.handle(obj);self.assertEqual(l.reason,'wrong_folder');self.assertEqual(s.pending(None),[])
+        from test_beta19 import eml
+        import mail_sync
+        s=self.store();self.owner(s)
+        msg=eml().replace(b'alerts@mail.libcal.com',b'friend@example.invalid')
+        with self.assertRaisesRegex(ValueError,'wrong_sender'):mail_sync.parse_mime(msg,False,s.catalogue(),None)
+        self.assertEqual(mail_sync.parse_mime(msg,True,s.catalogue(),None)[0]['kind'],'confirmation')
     @patch.object(dashboard_v1,'datetime',wraps=datetime)
     def test_code_ui_preserves_and_explicitly_deletes(self,ui_clock):
         ui_clock.now.return_value=NOW
@@ -152,7 +148,7 @@ class V1(unittest.TestCase):
         guard(self.root);p=payload();p['library']='Other';self.assertEqual(mail_v1.reconcile(self.root,p),'review');self.assertEqual(haos.booking_history.read(self.root)[0]['state'],'submitted_or_unknown')
     def test_three_subjects(self):
         for subject,kind in [('Réservation effectuée','confirmation'),('Réservation annulée','no_show'),("Annulation d'une réservation",'cancellation')]:
-            self.assertEqual(mail_v1.parse(event(subject=subject)['event']['data'],'test-entry')[1]['kind'],kind)
+            self.assertEqual(mail_v1.parse_fields(kind,'Santé - CHU','ROUGE-059','08:00 - 22:00 lundi 14 décembre 2026','TEST1')['kind'],kind)
     def test_non_chu_gps_geofence(self):
         cat=libraries.validate({'999':{'name':'Fictif','latitude':50.,'longitude':5.,'radius':100}});self.assertIsNotNone(libraries.location({'lid':999},cat))
         p={'entity_id':'device_tracker.test','state':'home','last_updated':NOW.isoformat(),'attributes':{'source_type':'gps','latitude':50.,'longitude':5.,'gps_accuracy':10}}

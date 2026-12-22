@@ -1,4 +1,7 @@
 """HAOS application: configuration, booking orchestration and lifecycle."""
+
+import flow
+from functools import partial
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, urlencode
@@ -11,7 +14,7 @@ from university_auth import prepare_login, complete_login, is_signed_in, AuthErr
 
 from configuration import TZ, DAY_KEYS, hm, options, interval_for, for_day, seats_for
 DATA = Path('/data')
-VERSION = '1.0.0-beta.24'
+VERSION = '1.0.0-beta.25'
 import report_web
 import scheduling, job_plan, booking_history, recovery
 from persistence import atomic, claim, exists, ensure_directory
@@ -22,13 +25,15 @@ class Cache:
     # Supervisor's options.json itself is not encrypted by this app.
     def __init__(self,root,cfg):
         self.path=root/'session.enc';self.salt=root/'session.salt'
-        self.user=cfg['username'];self.password=cfg['password']
+        self.user=cfg['username'];self.password=cfg['password'];self._cipher=None
     def cipher(self):
+        if self._cipher is not None:return self._cipher
         if not self.salt.exists():atomic(self.salt,secrets.token_bytes(16))
         salt=self.salt.read_bytes()
         if len(salt)!=16:raise ValueError('invalid_salt')
         key=hashlib.scrypt((self.user+'\0'+self.password).encode(),salt=salt,n=2**14,r=8,p=1,dklen=32)
-        return Fernet(base64.urlsafe_b64encode(key))
+        self._cipher=Fernet(base64.urlsafe_b64encode(key))
+        return self._cipher
     def load(self,jar):
         if not self.path.exists():return 0
         try:rows=session_store.decode(self.cipher().decrypt(self.path.read_bytes()),clock.time())
@@ -47,6 +52,7 @@ def due(now,cfg):
     opening=scheduling.opening_on(now.date(),cfg['trigger'],now.tzinfo)
     return opening is not None and 0<=now.timestamp()-opening.timestamp()<scheduling.LATE_SECONDS and scheduling.eligible(opening,cfg)
 
+@flow.protocol
 def known_consent(c,page,cfg,events):
     found=consent_page.classify(page)
     if found is None:return None
@@ -61,7 +67,7 @@ def known_consent(c,page,cfg,events):
         raise app.ProtocolError('consent_declined','Consentement explicite nécessaire')
     pairs=hidden+[(button['name'],button.get('value',''))]+[(b['name'],b.get('value','on')) for b in boxes]
     p=urlsplit(target)
-    result=c.call('GET',urlunsplit((p.scheme,p.netloc,p.path,urlencode(pairs),'')))
+    result=(yield flow.call(c.call,'GET',urlunsplit((p.scheme,p.netloc,p.path,urlencode(pairs),''))))
     events.append({'test':'consent_accepted','remember_requested':bool(boxes)})
     return result
 
@@ -69,6 +75,7 @@ def cache_save(cache,jar,events,stage):
     try:events.append({'test':'session_cache_save','cookie_count':cache.save(jar),'stage':stage})
     except (OSError,ValueError):events.append({'test':'session_cache_save','result':'failed','stage':stage})
 
+@flow.protocol
 def choose_interval(cfg,day,transport,events,opening=None):
     profile_start,profile_end=interval_for(day,cfg)
     requested_start=datetime.combine(day,profile_start) if profile_start else None
@@ -79,11 +86,11 @@ def choose_interval(cfg,day,transport,events,opening=None):
         start,end=requested_start,requested_end
         events.append({'test':'grid_query','attempt':attempt})
         with scheduling.phase(events,'grid'):
-            j=engine.post_json(app,transport,'/spaces/availability/grid',engine.grid_params(app,day,transport.log))
+            j=(yield flow.call(engine.post_json,app.context(),transport,'/spaces/availability/grid',engine.grid_params(app.context(),day,transport.log)))
             if j.get('limitIssues'):raise engine.LimitStop('Limite Bookit')
             if j.get('error'):raise engine.CartRefused('Grille refusée')
-            slots=engine.available(app,j,day)
-            rows=engine.grid_diagnostics(app,j,day)
+            slots=engine.available(app.context(),j,day)
+            rows=engine.grid_diagnostics(app.context(),j,day)
         events.append({'test':'bookit_grid','date':day.isoformat(),'available_count':len(slots),'seat_id':cfg['ids']['seat_id'],'attempt':attempt})
         events.append({'test':'grid_slots','slots':rows,'attempt':attempt})
         if start is None and slots:
@@ -117,7 +124,7 @@ def choose_interval(cfg,day,transport,events,opening=None):
         delay=scheduling.GRID_RETRY_DELAYS[attempt-1]
         if not scheduling.retry_allowed(opening,datetime.now(TZ),delay):break
         events.append({'test':'grid_retry','delay_seconds':delay,'reason':'opening_not_yet_visible'})
-        clock.sleep(delay)
+        (yield flow.wait(delay,clock.sleep))
         if not scheduling.retry_allowed(opening,datetime.now(TZ),0):break
     overlap=[r['state'] for r in rows if start is not None and end is not None and datetime.fromisoformat(r['start'])<end and start<datetime.fromisoformat(r['end'])]
     reason='occupied' if 'reserved' in overlap else 'pending' if 'pending' in overlap else 'availability_unverified'
@@ -152,9 +159,10 @@ def preparation_failure(exc,stage):
     if cart_step in ('add','update','duration'):info['cart_step']=cart_step
     return {**info,'test':'preparation_incident','stage':stage,'recoverable':recoverable}
 
+@flow.protocol
 def discover_seat(seat,transport,events,live):
     app.select_seat(seat)
-    try:seat_page=transport.call('GET',app.SEAT)
+    try:seat_page=(yield flow.call(transport.call,'GET',app.context().SEAT))
     except (requests.RequestException,app.ProtocolError) as exc:
         issue=preparation_failure(exc,'warmup');events.append({**issue,'seat_id':seat})
         if live and issue['recoverable']:
@@ -174,6 +182,7 @@ def manual_interval_expired(cfg,start,end,now):
     cutoff=recovery.instant_cutoff(start,end) if cfg.get('immediate') else start
     return now.replace(tzinfo=None)>=cutoff
 
+@flow.protocol
 def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
     deadline=clock.monotonic()+PREPARATION_RETRY_WINDOW
     restarts=0
@@ -181,7 +190,7 @@ def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
         if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
             events.append({'test':'booking','result':'recovery_deadline_passed'});return None
         if set(found)=={'seat_id'}:
-            found=discover_seat(found['seat_id'],transport,events,live)
+            found=(yield flow.call(discover_seat,found['seat_id'],transport,events,live))
             if found is None:continue
         cfg={**cfg,'ids':found};app.configure_seat(found)
         events.append({'test':'candidate_seat','seat_id':found['seat_id']})
@@ -193,7 +202,7 @@ def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
             stage='grid'
             try:
                 # A restart is exactly one fresh grid query, not another opening polling loop.
-                selected=choose_interval(cfg,day,transport,events,retry_opening if first else None)
+                selected=(yield flow.call(choose_interval,cfg,day,transport,events,retry_opening if first else None))
                 if selected is None:break
                 slots,start,end=selected
                 if manual_interval_expired(cfg,start,end,datetime.now(TZ)):
@@ -201,7 +210,7 @@ def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
                 events.append({'test':'selected_slot','date':day.isoformat(),'start':start.strftime('%H:%M'),'end':end.strftime('%H:%M'),'seat_id':found['seat_id']})
                 stage='cart'
                 with scheduling.phase(events,'cart'):
-                    b=engine.prepare(app,transport,day,slots,start,end)
+                    b=(yield flow.call(engine.prepare,app.context(),transport,day,slots,start,end))
                 return cfg,b,start,end
             except (app.ProtocolError,engine.Stop,requests.RequestException) as exc:
                 incident=preparation_failure(exc,stage)
@@ -215,10 +224,11 @@ def prepare_candidates(cfg,day,transport,events,candidates,live,opening):
                 delay=PREPARATION_RETRY_DELAYS[restarts]
                 restarts+=1;first=False
                 events.append({'test':'preparation_retry','attempt':restarts,'delay_seconds':delay,'stage':stage,'code':incident['code']})
-                clock.sleep(delay)
+                (yield flow.wait(delay,clock.sleep))
                 if clock.monotonic()>deadline:raise
     return None
 
+@flow.protocol
 def perform(cfg,root,events,now,live=False,opening=None):
     day=target_for(opening or now,cfg)
     cfg=for_day(day,cfg)
@@ -226,25 +236,25 @@ def perform(cfg,root,events,now,live=False,opening=None):
         events.append({'test':'booking','result':'recovery_deadline_passed'});return
     app.select_seat(cfg['ids']['seat_id'])
     cache=Cache(root,cfg)
-    c=diag.MemoryClient()
+    c=(yield flow.choice(diag.MemoryClient,diag.async_memory_client))
     try:
         # A fresh daily LDAP session avoids expired IdP sessions.
         # Recent successful sessions can still be reused (e.g. diagnostic just before opening).
         try:recent=0<=clock.time()-cache.path.stat().st_mtime<=3600
         except OSError:recent=False
-        cached=cache.load(c.session.cookies) if not live or recent else 0
+        cached=(yield flow.blocking(cache.load,c.session.cookies)) if not live or recent else 0
         events.append({'test':'session_cache_load','cookie_count':cached,'policy':'reuse' if not live or recent else 'fresh_daily_login'})
         diag.attach_trace(c.session,events)
         try:
             with scheduling.phase(events,'authentication'):
-                r,f=prepare_login(c)
+                r,f=(yield flow.call(prepare_login,c))
                 if f is not None:
-                    page=complete_login(c,r,f,cfg['username'],cfg['password'])
+                    page=(yield flow.call(complete_login,c,r,f,cfg['username'],cfg['password']))
                 else:page=r
                 signed=is_signed_in(page)
                 events.append({'test':'university_authenticated','signed_in_marker':signed})
                 if not signed:raise AuthError('unconfirmed_login')
-                cache_save(cache,c.session.cookies,events,'authentication')
+                (yield flow.blocking(cache_save,cache,c.session.cookies,events,'authentication'))
             transport=diag.BookitDryRun(c.session,events)
             candidates=[]
             with scheduling.phase(events,'warmup'):
@@ -252,7 +262,7 @@ def perform(cfg,root,events,now,live=False,opening=None):
                 for i,seat in enumerate(seats):
                     if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
                         events.append({'test':'booking','result':'recovery_deadline_passed'});return
-                    found=discover_seat(seat,transport,events,live)
+                    found=(yield flow.call(discover_seat,seat,transport,events,live))
                     if found:
                         candidates.append(found)
                         # Only the main candidate needs metadata before opening.
@@ -265,17 +275,17 @@ def perform(cfg,root,events,now,live=False,opening=None):
                     current=datetime.now(TZ)
                     if cfg.get('recovery_deadline') and current>=opening:
                         allowed=current<datetime.fromisoformat(cfg['recovery_deadline'])
-                    else:allowed=scheduling.wait_open(opening,lambda:datetime.now(TZ),sleep=clock.sleep)
+                    else:allowed=(yield flow.call(scheduling.wait_open,opening,lambda:datetime.now(TZ),sleep=clock.sleep))
                 if not allowed:
                     events.append({'test':'booking','result':'opening_window_missed'});return
                 events.append({'test':'opening_reached','delay_ms':round((datetime.now(TZ).timestamp()-opening.timestamp())*1000)})
-            prepared=prepare_candidates(cfg,day,transport,events,candidates,live,opening)
+            prepared=(yield flow.call(prepare_candidates,cfg,day,transport,events,candidates,live,opening))
             if prepared is None:return
             cfg,b,start,end=prepared
             with scheduling.phase(events,'bookit_sso'):
-                r=engine.auth_start(app,transport,b)
-                r=app.auth(transport,r,allow_password=False,consent_handler=lambda p:known_consent(transport,p,cfg,events))
-                payload=engine.checkout_data(app,r)
+                r=(yield flow.call(engine.auth_start,app.context(),transport,b))
+                r=(yield flow.call(app.auth,transport,r,allow_password=False,consent_handler=partial(known_consent,transport,cfg=cfg,events=events)))
+                payload=engine.checkout_data(app.context(),r)
             if cfg.get('recovery_deadline') and datetime.now(TZ)>=datetime.fromisoformat(cfg['recovery_deadline']):
                 events.append({'test':'booking','result':'recovery_deadline_passed'});return
             if manual_interval_expired(cfg,start,end,datetime.now(TZ)):
@@ -284,17 +294,17 @@ def perform(cfg,root,events,now,live=False,opening=None):
             # Never persist Bookit cart or LibAuth transaction cookies. Final confirmation is never replayed.
             if live:
                 with scheduling.phase(events,'checkout'):
-                    reservation.submit_once(c.session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root/'bookings',operation_id=cfg.get('operation_id'))
-            cache_save(cache,c.session.cookies,events,'bookit_sso')
+                    (yield flow.call(reservation.submit_once,c.session,day,start,end,payload,events,ask=lambda _: 'RESERVER',directory=root/'bookings',operation_id=cfg.get('operation_id')))
+            (yield flow.blocking(cache_save,cache,c.session.cookies,events,'bookit_sso'))
         except app.ProtocolError as e:
             allowed={'sso_not_reused','consent_declined','auth_page','http_error','saml_form','redirect_limit','post_redirect','unknown_host','final_forbidden','post_forbidden','server_retry_after'}
             events.append({'test':'bookit_stop','code':e.code if e.code in allowed else 'other','http_status':e.status,'retry_after_present':e.retry_after})
-            if e.code=='sso_not_reused':cache.reset()
+            if e.code=='sso_not_reused':(yield flow.blocking(cache.reset))
         except AuthError as exc:
-            cache.reset();events.append({'test':'auth_stop','result':'not_confirmed','retryable':exc.retryable,'http_status':exc.status,'retry_after_present':exc.retry_after})
+            (yield flow.blocking(cache.reset));events.append({'test':'auth_stop','result':'not_confirmed','retryable':exc.retryable,'http_status':exc.status,'retry_after_present':exc.retry_after})
         except engine.Stop as exc:events.append(engine.stop_event(exc))
         except requests.RequestException as exc:events.append({'test':'network','result':'timeout' if isinstance(exc,requests.Timeout) else 'error','retryable':isinstance(exc,(requests.Timeout,requests.ConnectionError)) and not isinstance(exc,requests.exceptions.SSLError)})
-    finally:c.session.close()
+    finally:(yield flow.call(c.session.close))
 
 class PersistentEvents(list):
     """Keep diagnostics in RAM until the operation ends; booking guards are separate."""
@@ -379,10 +389,12 @@ def cycle_outcome(events,root,day,expected_seats=None):
         if 'unsafe_response' in states:return 'unsafe_response'
     return 'unavailable'
 
+@flow.protocol
 def run_once(cfg,root,now,live=False,opening=None):
     cfg=for_day(target_for(opening or now,cfg),cfg)
     worker_started=datetime.now(TZ).isoformat()
-    events=PersistentEvents(root,now,live,cfg['retention'])
+    events=(yield flow.blocking(PersistentEvents,root,now,live,cfg['retention']))
+    if cfg.get('booking_backend'):events.append({'test':'booking_backend','backend':cfg['booking_backend']})
     if 'dispatch_diagnostic' in cfg:
         events.append({'test':'worker_dispatch',**cfg['dispatch_diagnostic'],'worker_started_at':worker_started})
     if 'recovery_cycle' in cfg:events.append({'test':'recovery_cycle','cycle':cfg['recovery_cycle'],'previous_reason':cfg.get('recovery_previous_reason')})
@@ -391,18 +403,22 @@ def run_once(cfg,root,now,live=False,opening=None):
     elif 'manual_day' in cfg:events.append({'test':'manual_test','real':live})
     day=target_for(opening or now,cfg);start,end=interval_for(day,cfg)
     events.append({'test':'run_started','target_date':day.isoformat(),'opening':opening.isoformat() if opening else None,'seat_id':cfg['ids']['seat_id'],'start':start.strftime('%H:%M') if start else None,'end':end.strftime('%H:%M') if end else None})
-    try:perform(cfg,root,events,now,live,opening)
+    try:(yield flow.call(perform,cfg,root,events,now,live,opening))
     except Exception as exc:events.append({'test':'local_error','result':'stopped','exception_type':type(exc).__name__,'storage_error':isinstance(exc,OSError)})
     finally:
-        journal=recovery.read(Path(cfg['recovery_path'])) if cfg.get('recovery_path') else None
+        journal=(yield flow.blocking(recovery.read,Path(cfg['recovery_path']))) if cfg.get('recovery_path') else None
         outcome=cycle_outcome(events,root,day,journal['intent']['seats'] if journal else None) if live else 'unavailable'
         if live and cfg.get('recovery_path'):
-            row=recovery.finish(Path(cfg['recovery_path']),root,outcome,datetime.now(TZ),cart_seats=[e['seat_id'] for e in events if e.get('test')=='selected_slot'])
+            row=(yield flow.blocking(recovery.finish,Path(cfg['recovery_path']),root,outcome,datetime.now(TZ),cart_seats=[e['seat_id'] for e in events if e.get('test')=='selected_slot']))
             if row:
                 events.append({'test':'cycle_result','result':outcome,'cycle':row['cycle'],'state':row['state'],'reason':row['reason'],'last_reason':row.get('last_reason'),'next_at':row['due_at'] if row['state']=='waiting' else None})
                 outcome=row['reason']
-        events.finish()
+        (yield flow.blocking(events.finish))
     return outcome
+
+async def run_async(cfg,root,now,live=False,opening=None):
+    with app.isolated_seat():
+        return await run_once._async_flow({**cfg,'booking_backend':'async_http'},root,now,live,opening)
 
 def public_status(cfg,root):
     now=datetime.now(TZ)

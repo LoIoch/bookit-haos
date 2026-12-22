@@ -1,3 +1,10 @@
+# 1.0.0-beta.25
+
+- Moteur de réservation asynchrone natif (asyncio + HTTPX), un seul processus pour les réservations concurrentes ; sessions et contexte de place isolés, règles et reprise partagées avec le parcours synchrone historique.
+- Réglage global de concurrence de 1 à 12 (4 par défaut) ; comptes et données existants conservés, tâches auxiliaires toujours isolées et bornées.
+- Accès disque et dérivation de clé des sessions hors boucle, clé dérivée une seule fois par opération, traces et états durables conservés avant et après la confirmation.
+- 346 tests hors ligne réussis, dont le scénario complet sur douze comptes, authentification/consentement, panier, confirmation, reprise et refus. Le benchmark simulé montre environ 1,21 s pour 12 parcours contre 1,02 s pour un seul avec 50 ms de latence artificielle par échange. Aucune opération réelle envoyée ; validation sur HAOS et Bookit encore nécessaire.
+
 # 1.0.0-beta.24
 
 - Import IMAP direct Gmail comme unique source automatique : retrait de l'écouteur d'événements Home Assistant, des réglages d'entrée IMAP et du template. Le client lit tous les nouveaux UID, indépendamment des arrivées simultanées.

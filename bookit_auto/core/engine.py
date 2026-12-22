@@ -1,4 +1,6 @@
 """HTTP only, one requested seat, no final POST without explicit confirmation."""
+
+import flow
 import datetime as dt
 import re
 import requests
@@ -43,8 +45,9 @@ def timestamp(v):
 
 def short(v):return timestamp(v).strftime('%Y-%m-%d %H:%M')
 
+@flow.protocol
 def post_json(a,c,path,data):
-    r=c.call('POST',a.BASE+path,list(data.items()),ajax=True)
+    r=(yield flow.call(c.call,'POST',a.BASE+path,list(data.items()),ajax=True))
     body=getattr(r,'content',None)
     size=len(body) if isinstance(body,bytes) else None
     try: j=r.json()
@@ -144,9 +147,10 @@ def one_booking(a,j,start,end=None):
     if end is not None:require(timestamp(b.get('end'))==end,'Fin modifiée par le serveur','cart_end_mismatch')
     booking_fields(b);return b
 
+@flow.protocol
 def cart_request(a,c,data,start,end=None,step='add'):
     try:
-        j=post_json(a,c,'/spaces/availability/booking/add',data)
+        j=(yield flow.call(post_json,a,c,'/spaces/availability/booking/add',data))
         rows=j.get('bookings')
         metadata={'cart_step':step,'bookings_is_list':isinstance(rows,list),
                   'error_present':bool(j.get('error')),'limit_present':bool(j.get('limitIssues'))}
@@ -164,17 +168,18 @@ def cart_request(a,c,data,start,end=None,step='add'):
         exc.cart_step=step
         raise
 
+@flow.protocol
 def prepare(a,c,date,slots,start,end):
     ensure_interval(slots,start,end)
     common=day_fields(a,date)
-    b=cart_request(a,c,{**common,**{f'add[{k}]':v for k,v in a.IDS.items()},'add[start]':short(start.isoformat()),'add[checksum]':slots[start][1]},start)
+    b=(yield flow.call(cart_request,a,c,{**common,**{f'add[{k}]':v for k,v in a.IDS.items()},'add[start]':short(start.isoformat()),'add[checksum]':slots[start][1]},start))
     try:
         if timestamp(b['end'])!=end:
             opts=b.get('options',[]);checks=b.get('optionChecksums',[])
             require(isinstance(opts,list) and isinstance(checks,list) and len(opts)==len(checks),'Options de durée inconnues','cart_invalid_duration_options')
             matches=[i for i,v in enumerate(opts) if timestamp(v)==end]
             require(len(matches)==1 and checks[matches[0]],'Fin non autorisée par le serveur','cart_duration_unavailable')
-            b=cart_request(a,c,{**common,**booking_fields(b),'update[id]':b['id'],'update[checksum]':checks[matches[0]],'update[end]':end.strftime('%Y-%m-%d %H:%M:%S')},start,end,step='update')
+            b=(yield flow.call(cart_request,a,c,{**common,**booking_fields(b),'update[id]':b['id'],'update[checksum]':checks[matches[0]],'update[end]':end.strftime('%Y-%m-%d %H:%M:%S')},start,end,step='update'))
         else:one_booking(a,{'bookings':[b]},start,end)
     except Stop as exc:
         if exc.cart_step is None:exc.cart_step='duration'
@@ -182,12 +187,13 @@ def prepare(a,c,date,slots,start,end):
     c.log.write('cart_validated',start=short(b['start']),end=short(b['end']),seat=a.IDS['seat_id'])
     return b
 
+@flow.protocol
 def auth_start(a,c,b):
-    j=post_json(a,c,'/ajax/space/times',{'patron':'','patronHash':'','returnUrl':'/seat/'+str(a.IDS['seat_id']),**booking_fields(b),'method':12})
+    j=(yield flow.call(post_json,a,c,'/ajax/space/times',{'patron':'','patronHash':'','returnUrl':'/seat/'+str(a.IDS['seat_id']),**booking_fields(b),'method':12}))
     redirect=j.get('redirect');require(isinstance(redirect,str),'Redirection de connexion absente')
     u=a.checked(urljoin(a.BASE,redirect));p=urlsplit(u)
     require(p.hostname=='bookit.lib.uliege.be' and p.path=='/spaces/auth','Redirection Bookit inattendue')
-    return c.call('GET',u)
+    return (yield flow.call(c.call,'GET',u))
 
 def checkout_data(a,r):
     require(urlsplit(r.url).hostname=='bookit.lib.uliege.be' and urlsplit(r.url).path=='/spaces/auth','Retour authentifié inattendu')

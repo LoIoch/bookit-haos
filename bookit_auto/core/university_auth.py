@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import flow
+
 from http.cookiejar import MozillaCookieJar
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, parse_qs
@@ -36,23 +38,24 @@ def checked_url(url: str) -> str:
 
 
 class Client:
-    def __init__(self, cookies: Path | None = None, *, load=False):
+    def __init__(self, cookies: Path | None = None, *, load=False, session=None):
         if load:raise ValueError("Plaintext session loading disabled")
-        self.session = requests.Session()
+        self.session = session if session is not None else requests.Session()
         self.session.trust_env = False
         self.session.headers["User-Agent"] = "BookitAuto/0.7 (+local Python HTTP client)"
         self.session.cookies = MozillaCookieJar()
 
+    @flow.protocol
     def request(self, method: str, url: str, *, data=None):
         # Ne pas transmettre un mot de passe ou une réponse SAML vers un autre hôte
         # via une redirection 307/308 : les redirections sont suivies explicitement.
         for _ in range(15):
             checked_url(url)
             try:
-                r = self.session.request(
+                r = (yield flow.call(self.session.request,
                     method, url, data=data, timeout=(15, 45), allow_redirects=False,
                     headers={"Accept": HTML_ACCEPT},
-                )
+                ))
             except requests.RequestException as exc:
                 raise AuthError(
                     "Échec réseau (connexion ou délai dépassé).",
@@ -75,8 +78,9 @@ class Client:
             return r
         raise AuthError("Trop de redirections ; la connexion n’a pas abouti.")
 
+    @flow.protocol
     def get(self, url):
-        return self.request("GET", url)
+        return (yield flow.call(self.request,"GET", url))
 
     def save(self):
         # Authentication may call save(); HAOS alone handles encrypted persistence.
@@ -103,8 +107,9 @@ def fields(form):
     ]
 
 
+@flow.protocol
 def prepare_login(client: Client):
-    r = client.get(BASE + "/accueil/")
+    r = (yield flow.call(client.get,BASE + "/accueil/"))
     if is_signed_in(r):
         return r, None
     if urlparse(r.url).hostname != "idp.uliege.be":
@@ -115,7 +120,7 @@ def prepare_login(client: Client):
         if parse_qs(urlparse(candidate).query).get("sourceChoice") == ["ulg-ldap"]:
             if urlparse(checked_url(candidate)).hostname != "idp.uliege.be":
                 raise AuthError("Sélection LDAP inattendue.")
-            r = client.get(candidate)
+            r = (yield flow.call(client.get,candidate))
             soup = BeautifulSoup(r.text, "html.parser")
             break
     form = soup.select_one('form:has(input[type="password"])')
@@ -138,6 +143,7 @@ def prepare_login(client: Client):
     return r, form
 
 
+@flow.protocol
 def complete_login(client: Client, response, form, username: str, password: str):
     target = checked_url(urljoin(response.url, form.get("action") or response.url))
     if urlparse(response.url).hostname != "idp.uliege.be" or urlparse(target).hostname != "idp.uliege.be" or form.get("method", "get").lower() != "post":
@@ -147,9 +153,9 @@ def complete_login(client: Client, response, form, username: str, password: str)
     submit = form.select_one('button[name], input[type="submit"][name]')
     if submit:
         data.append((submit["name"], submit.get("value", "")))
-    r = client.request(
+    r = (yield flow.call(client.request,
         "POST", target, data=data
-    )
+    ))
     for _ in range(6):
         if is_signed_in(r):
             return r
@@ -169,7 +175,7 @@ def complete_login(client: Client, response, form, username: str, password: str)
             pairs=fields(saml)
             if urlparse(r.url).hostname != "idp.uliege.be" or not any(k=="SAMLResponse" and v for k,v in pairs) or any(k.lower() in ("username","password") for k,v in pairs):
                 raise AuthError("Formulaire SAML inattendu.")
-            r = client.request("POST", target, data=pairs)
+            r = (yield flow.call(client.request,"POST", target, data=pairs))
             continue
         raise AuthError("Session non confirmée ; parcours interactif ou modifié.")
     raise AuthError("Le relais SAML n’a pas abouti.")

@@ -1,4 +1,12 @@
-# Bookit Auto ULiège — 1.0.0-beta.24
+# Bookit Auto ULiège — 1.0.0-beta.25
+
+### Moteur de réservation asynchrone (beta.25)
+
+Les réservations, y compris les demandes immédiates et celles issues d’une surveillance, et les diagnostics du parcours de réservation utilisent désormais une seule boucle `asyncio` et un transport HTTPS natif HTTPX. Chaque tâche garde sa propre session, ses cookies, ses métadonnées de place, son panier et son journal. Les autres opérations (surveillance en lecture seule, check-in/out, annulation et rapprochement mail) conservent leurs processus isolés, au plus quatre. Les règles de validation, les reprises existantes, la persistance avant confirmation et le masquage des diagnostics sont partagés avec le parcours synchrone historique, sans duplication de logique métier.
+
+Dans **Réglages → Opérations simultanées**, augmenter ou réduire la limite globale (1 à 12, 4 par défaut). Le maximum de 12 comptes enregistrés reste inchangé. Les limites, règles et refus de Bookit restent applicables ; ne configurer que les comptes et réservations autorisés. Le moteur ne crée pas de processus par réservation et n’envoie pas de requête de grille avant l’heure configurée. Les accès disque et le chiffrement des sessions sont déportés vers un petit groupe de threads. Le réglage n’altère ni les comptes, ni les réservations, ni les codes existants.
+
+Validation hors ligne : douze parcours complets simultanés, avec authentification, consentement, panier et confirmation simulés, sans mélange entre sessions. Les simulations à 50 ms de délai artificiel par échange (15 échanges par réservation) ont duré environ 1,02 s pour 1 compte, 1,03 s pour 4, 1,10 s pour 8 et 1,21 s pour 12. Le PSS maximal du processus a été respectivement de 63, 95, 114 et 179 Mio sur la machine de développement ; ce ne sont ni des mesures sur HAOS ni des garanties de latence du serveur réel. Reproduire localement avec `python tools/benchmark_async.py 12`. Valider sur HAOS et augmenter la concurrence progressivement.
 
 ### Check-out individuel (beta.23)
 

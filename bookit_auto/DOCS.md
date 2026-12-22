@@ -2,6 +2,10 @@
 
 Les options HAOS historiques ont été retirées. Migrer une version 0.x via beta.1–beta.3 avant d’installer beta.4. Utiliser ensuite l’interface Ingress pour tous les réglages métier. Vérifier la configuration et activer explicitement le planning après migration. Les autres comptes sont ajoutés en pause. Les données restent dans `/data/bookit` ; protéger ce volume et les sauvegardes. Le check-in automatique propose le GPS récent ou les coordonnées de la bibliothèque réservée, configurées une fois par lid en mode explicite. Une position fixe ne prouve pas la présence effective. Check-out individuel et annulation future disponibles dans les conditions décrites au README ; remplacement de réservation à venir. Voir le README et MIGRATION du dépôt.
 
+### Moteur asynchrone (beta.25)
+
+Le parcours de réservation utilise HTTPX sur une boucle asyncio, sans processus par compte. Dans Réglages, choisir une limite globale de 1 à 12 opérations simultanées (4 par défaut). Les fichiers, codes, profils, identifiants et réglages existants sont conservés. Augmenter progressivement après validation réelle. Les tâches hors réservation gardent leur fonctionnement isolé.
+
 ### Import IMAP direct (beta.24)
 
 Dans Réglages, activer le client Gmail direct, configurer la boîte et le dossier dédié, puis vérifier la dernière lecture dans Diagnostics. Les installations qui utilisaient déjà le client direct conservent leurs réglages. L'intégration IMAP Home Assistant, son template et son identifiant ne sont plus utilisés par Bookit Auto. Les codes, références et messages déjà importés sont conservés. Une fois la lecture directe validée, supprimer l'intégration HA uniquement si aucun autre usage n'en dépend.

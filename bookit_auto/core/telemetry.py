@@ -11,7 +11,7 @@ CODES={'unknown_host','not_https','userinfo','unexpected_port','invalid_url'}
 def origin(value):
     if not isinstance(value,dict):return None
     h=value.get('host',''); h=h if isinstance(h,str) and (h in HOSTS or h.endswith('.uliege.be') and all(x.isascii() and x.replace('-','').isalnum() and len(x)<=63 for x in h.split('.'))) else '<masqué>'
-    p=value.get('path',value.get('route','')); p=p if p in app.FIXED_PATHS or p=='/simplesaml/<route>' else '<masqué>'
+    p=value.get('path',value.get('route','')); p=p if p in app.context().FIXED_PATHS or p=='/simplesaml/<route>' else '<masqué>'
     return {'host':h,'route':p,'scheme':value.get('scheme') if value.get('scheme') in ('http','https') else None}
 
 PUBLIC_DIAGNOSTIC_PATHS={'/spaces/availability/grid','/spaces/availability/booking/add','/ajax/space/times'}

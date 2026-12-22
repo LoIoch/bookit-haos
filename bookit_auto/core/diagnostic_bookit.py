@@ -1,4 +1,6 @@
 """Bookit transport: only the verified API and SAML relay; no final checkout."""
+
+import flow
 from urllib.parse import urlsplit, urljoin
 import json
 from bs4 import BeautifulSoup
@@ -52,6 +54,7 @@ class BookitDryRun:
         self.s = session
         self.log = MetadataLog(events)
 
+    @flow.protocol
     def call(self, method, url, data=None, ajax=False, multipart=False, form_source=None):
         # The diagnostic cannot invoke the final confirmation, even through redirects.
         for _ in range(15):
@@ -73,11 +76,11 @@ class BookitDryRun:
                 raise app.ProtocolError('method_forbidden','Méthode interdite')
             headers={'Accept': HTML_ACCEPT}
             if ajax:
-                headers.update({'Accept':'application/json, text/javascript, */*; q=0.01','X-Requested-With':'XMLHttpRequest','Origin':app.BASE,'Referer':app.SEAT})
+                headers.update({'Accept':'application/json, text/javascript, */*; q=0.01','X-Requested-With':'XMLHttpRequest','Origin':app.BASE,'Referer':app.context().SEAT})
             # Keep the successful toolkit's session and navigation headers unchanged.
-            short_call=(ajax and p.path in ('/spaces/availability/grid','/spaces/availability/booking/add')) or (method=='GET' and p.hostname=='bookit.lib.uliege.be' and url==app.SEAT)
+            short_call=(ajax and p.path in ('/spaces/availability/grid','/spaces/availability/booking/add')) or (method=='GET' and p.hostname=='bookit.lib.uliege.be' and url==app.context().SEAT)
             timeout=(5,10) if short_call else (15,45)
-            r=self.s.request(method,url,data=data,headers=headers,timeout=timeout,allow_redirects=False)
+            r=(yield flow.call(self.s.request,method,url,data=data,headers=headers,timeout=timeout,allow_redirects=False))
             if r.status_code in (301,302,303,307,308) and r.headers.get('Location'):
                 dest=app.redirect_target(url,r.headers['Location'],method,r.status_code,self.log)
                 if method=='POST' and r.status_code in (307,308):
@@ -109,9 +112,10 @@ def attach_trace(session, events):
     original=session.request
     budget=http_audit.MAX_RUN-http_audit.MAX_BODY
     final_budget=http_audit.MAX_BODY
+    @flow.protocol
     def request(method,url,*args,**kwargs):
         nonlocal budget,final_budget
-        try:r=original(method,url,*args,**kwargs)
+        try:r=(yield flow.call(original,method,url,*args,**kwargs))
         except requests.RequestException as exc:
             try:events.append({'kind':'http_failure','method':method,'url':http_audit.url_evidence(url),'exception_type':type(exc).__name__})
             except Exception:pass
@@ -142,8 +146,9 @@ class MemoryClient(Client):
         # Original auth code calls save(); avoid plaintext cookie files.
         pass
 
+    @flow.protocol
     def get(self, url, **kwargs):
-        response=super().get(url,**kwargs)
+        response=(yield flow.call(super().get,url,**kwargs))
         # An existing IdP session can return a SAML form instead of LDAP.
         if url == BASE+'/accueil/' and urlsplit(response.url).hostname=='idp.uliege.be':
             form=BeautifulSoup(response.text,'html.parser').select_one('form:has(input[name="SAMLResponse"])')
@@ -154,5 +159,10 @@ class MemoryClient(Client):
                     or not any(k=='SAMLResponse' and v for k,v in pairs)
                     or any(k.lower() in ('username','password') for k,v in pairs)):
                     raise AuthError('Relais SAML inattendu.')
-                return self.request('POST',target,data=pairs)
+                return (yield flow.call(self.request,'POST',target,data=pairs))
         return response
+
+
+def async_memory_client():
+    from async_transport import AsyncSession
+    return MemoryClient(session=AsyncSession())

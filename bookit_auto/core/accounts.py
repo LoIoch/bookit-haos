@@ -11,6 +11,8 @@ from datetime import date,time,datetime
 
 MAX_ACCOUNTS=12
 GLOBAL_TRIGGER_KEY='booking_trigger'
+DEFAULT_CONCURRENCY=4
+MAX_CONCURRENCY=MAX_ACCOUNTS
 
 def global_trigger(value):
     t=configuration.trigger_time(value)
@@ -131,6 +133,18 @@ class Store:
         return [{**{k:r[k] for k in ('id','label','owner','email')},'raw':{**self.decrypt(r['config']),'trigger':trigger}} for r in rows]
     def booking_trigger(self):return self.setting(GLOBAL_TRIGGER_KEY,'21:00:00')
     def set_booking_trigger(self,value):self.set_setting(GLOBAL_TRIGGER_KEY,global_trigger(value))
+    def booking_concurrency(self):
+        try:return self.validate_concurrency(self.setting('booking_concurrency',str(DEFAULT_CONCURRENCY)))
+        except ValueError:return DEFAULT_CONCURRENCY
+    @staticmethod
+    def validate_concurrency(value):
+        if not isinstance(value,(int,str)) or isinstance(value,bool) or not re.fullmatch(r'[0-9]{1,2}',str(value)):raise ValueError('invalid_concurrency')
+        n=int(value)
+        if not 1<=n<=MAX_CONCURRENCY:raise ValueError('invalid_concurrency')
+        return n
+    def set_booking_concurrency(self,value):
+        self.set_setting('booking_concurrency',str(self.validate_concurrency(value)))
+
     def save(self,ident,label,email,raw):
         # Per-account writes cannot change the installation-wide trigger.
         raw={**raw,'trigger':self.booking_trigger()}

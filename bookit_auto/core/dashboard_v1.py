@@ -394,6 +394,7 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
     elif tab=='settings':
         parts.append(header('Réglages','Réservations, présence, import centralisé et Home Assistant.'))
         parts.append('<article><h2>Réservation automatique · tous les comptes</h2>'+form(csrf,'booking_trigger',ident)+field('trigger','Première interrogation (heure : minute : seconde)',store.booking_trigger(),'time','step="1" min="21:00:00" required')+'<p class="muted">Heure commune du planning récurrent, y compris les horaires ajustés du calendrier. Les demandes immédiates ne dépendent pas de cette heure.</p><button>Enregistrer pour tous les comptes</button></form></article>')
+        parts.append('<article><h2>Opérations simultanées · tous les comptes</h2>'+form(csrf,'booking_concurrency',ident)+field('concurrency','Nombre maximal d’opérations',store.booking_concurrency(),'number','min="1" max="'+str(accounts.MAX_CONCURRENCY)+'" step="1" required')+'<p class="muted">Moteur HTTPS asynchrone. Limite locale ; les quotas et refus de Bookit restent applicables. Valeur par défaut : 4.</p><button>Enregistrer pour tous les comptes</button></form></article>')
         source=raw.get('location_mode','gps')
         parts.append('<article><h2>Check-in automatique</h2>'+form(csrf,'presence',ident)+switch('auto_checkin','Activer le check-in automatique',raw.get('auto_checkin'))+'<label>Source de localisation<select name="location_mode">'+''.join(f'<option value="{m}" {"selected" if source==m else ""}>{n}</option>' for m,n in [('gps','GPS Home Assistant'),('fixed','Coordonnées de la bibliothèque réservée')])+'</select></label>'+field('location_entity','Entité device_tracker (GPS)',raw.get('location_entity',''))+'<p class="muted">GPS : position récente dans le périmètre réservé. Fixe : référence de l’implantation réservée, sans mesure de présence ; utiliser uniquement si vous êtes réellement sur place. Le check-out reste sur le portail officiel.</p><button>Enregistrer</button></form></article>')
         parts.append('<article><h2>Implantations et zones GPS</h2><p class="muted">ID de bibliothèque (lid) du site officiel. Une référence par bibliothèque : zone de contrôle GPS et coordonnées utilisées en mode fixe. Implantation inconnue = aucun check-in automatique.</p>')
@@ -488,6 +489,11 @@ def mutate(store,coord,f):
         with coord.lock:
             if coord.active:raise ValueError('account_busy')
             store.set_setting('libraries',json.dumps(libraries.validate(rows),ensure_ascii=False))
+        return ident,'settings'
+    if action=='booking_concurrency':
+        with coord.lock:
+            if coord.active:raise ValueError('account_busy')
+            store.set_booking_concurrency(f['concurrency'])
         return ident,'settings'
     if action=='booking_trigger':
         with coord.lock:

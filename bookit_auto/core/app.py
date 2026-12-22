@@ -1,6 +1,11 @@
 """Bookit HTTPS protocol and safe structural metadata."""
 from __future__ import annotations
+
+import flow
 import re
+import sys
+from contextvars import ContextVar
+from contextlib import contextmanager
 from urllib.parse import urlsplit, urljoin, parse_qsl, parse_qs, urlunsplit
 from bs4 import BeautifulSoup
 
@@ -18,20 +23,37 @@ DATE_KEYS={'start','end','date','dateStart','dateEnd','startDate','endDate','sta
 FLAG_KEYS={'available','isAvailable','is_available','isOpen','open','close','booked','isBooked','bookable','allDay','accessible','isSeat','is_seat','success'}
 
 
+class SeatContext:
+    """One mutable seat selection scoped to a reservation task."""
+    BASE=BASE
+    checked=staticmethod(lambda url:checked(url))
+    def __init__(self):
+        self.IDS=dict(IDS);self.SEAT=SEAT;self.FIXED_PATHS=set(FIXED_PATHS)
+
+_active_context=ContextVar('bookit_seat_context',default=None)
+
+def context():return _active_context.get() or sys.modules[__name__]
+
+@contextmanager
+def isolated_seat():
+    token=_active_context.set(SeatContext())
+    try:yield context()
+    finally:_active_context.reset(token)
+
 def select_seat(seat_id):
-    global SEAT, IDS
+    ctx=context()
     if type(seat_id) is not int or not 1<=seat_id<=999999999:raise ValueError('invalid_seat_url')
-    IDS={'seat_id':seat_id}
-    SEAT=BASE+'/seat/'+str(seat_id)
-    FIXED_PATHS.add('/seat/'+str(seat_id))
+    ctx.IDS={'seat_id':seat_id}
+    ctx.SEAT=BASE+'/seat/'+str(seat_id)
+    ctx.FIXED_PATHS.add('/seat/'+str(seat_id))
 
 def configure_seat(ids):
-    global SEAT, IDS
+    ctx=context()
     if set(ids) != {'eid','seat_id','gid','lid'} or any(type(v) is not int or not 1<=v<=999999999 for v in ids.values()):
         raise ValueError('invalid_seat_ids')
-    IDS=dict(ids)
-    SEAT=BASE+'/seat/'+str(IDS['seat_id'])
-    FIXED_PATHS.add('/seat/'+str(IDS['seat_id']))
+    ctx.IDS=dict(ids)
+    ctx.SEAT=BASE+'/seat/'+str(ctx.IDS['seat_id'])
+    ctx.FIXED_PATHS.add('/seat/'+str(ctx.IDS['seat_id']))
 
 def leaf(k):
     p=re.findall(r'[^\[\]]+',str(k)); return p[-1] if p else ''
@@ -44,7 +66,7 @@ def safe_key(k):
 def safe_url(url):
     p=urlsplit(url); host=p.hostname or ''
     if host not in HOSTS:return {'host':'<externe>','path':'<masqué>','query_keys':[]}
-    path=p.path if p.path in FIXED_PATHS or (host=='bookit.lib.uliege.be' and re.fullmatch(r'/(?:ajax|spaces|equipment)/(?:availability|booking|grid|add|space|times|equipment|checkout|session|end|auth|seat|seats|items|locations|groups|resources|search|availability-grid)(?:/(?:availability|booking|grid|add|space|times|equipment|checkout|session|end|auth|seat|seats|items|locations|groups|resources|search|availability-grid)){0,4}',p.path)) else ('/simplesaml/<route>' if 'simplesaml' in p.path.lower() else '/<route non reconnue>')
+    path=p.path if p.path in context().FIXED_PATHS or (host=='bookit.lib.uliege.be' and re.fullmatch(r'/(?:ajax|spaces|equipment)/(?:availability|booking|grid|add|space|times|equipment|checkout|session|end|auth|seat|seats|items|locations|groups|resources|search|availability-grid)(?:/(?:availability|booking|grid|add|space|times|equipment|checkout|session|end|auth|seat|seats|items|locations|groups|resources|search|availability-grid)){0,4}',p.path)) else ('/simplesaml/<route>' if 'simplesaml' in p.path.lower() else '/<route non reconnue>')
     return {'host':host,'path':path,'query_keys':[safe_key(k) for k,v in parse_qsl(p.query)],'query_fields':data_shape(parse_qsl(p.query,keep_blank_values=True))}
 
 def safe_value(k,v):
@@ -54,7 +76,7 @@ def safe_value(k,v):
     if k in PUBLIC_NUM and str(v).isdigit() and len(str(v))<=8:return int(v)
     if k in FLAG_KEYS and isinstance(v,(bool,int)) and v in (0,1):return bool(v)
     if k=='className' and isinstance(v,str) and re.fullmatch(r's-lc-[a-z-]{1,60}',v):return v
-    if k=='returnUrl' and v=='/seat/'+str(IDS['seat_id']):return v
+    if k=='returnUrl' and v=='/seat/'+str(context().IDS['seat_id']):return v
     if k=='logoutUrl' and v=='logout':return v
     if v is None:return None
     if v=='':return ''
@@ -128,6 +150,7 @@ def redirect_target(url,location,method,status,log):
 def fields(form):
     return [(e['name'],e.get('value','')) for e in form.select('input[name]') if not e.has_attr('disabled') and e.get('type','text').lower() not in ('submit','button','checkbox','radio','file')]
 
+@flow.protocol
 def auth(c,r,allow_password=False,consent_handler=None):
     # Only the existing university SSO session is accepted here.
     if allow_password:raise ProtocolError('sso_not_reused','Nouvelle saisie LDAP interdite dans Bookit.')
@@ -138,7 +161,7 @@ def auth(c,r,allow_password=False,consent_handler=None):
             ldap=next((urljoin(r.url,a['href']) for a in soup.select('a[href]') if parse_qs(urlsplit(urljoin(r.url,a['href'])).query).get('sourceChoice')==['ulg-ldap']),None)
             if ldap:
                 if urlsplit(ldap).hostname not in IDP_HOSTS:raise ProtocolError('ldap_choice_host','Lien LDAP inattendu.')
-                c.log.write('auth_step',step='ldap_choice');r=c.call('GET',ldap);continue
+                c.log.write('auth_step',step='ldap_choice');r=(yield flow.call(c.call,'GET',ldap));continue
             f=soup.select_one('form:has(input[type=password])')
             if f:raise ProtocolError('sso_not_reused','Bookit demande une nouvelle connexion LDAP.')
         saml=soup.select_one('form:has(input[name=SAMLResponse])')
@@ -152,9 +175,9 @@ def auth(c,r,allow_password=False,consent_handler=None):
                 or ((not any(k=='SAMLResponse' and v for k,v in payload)
                      or any(k.lower() in {'username','password'} for k,v in payload)))):
                 raise ProtocolError('saml_form','Relais SAML inattendu')
-            r=c.call('POST',target,payload,form_source=r.url);continue
+            r=(yield flow.call(c.call,'POST',target,payload,form_source=r.url));continue
         if consent_handler and host=='idp-fed.uliege.be':
-            next_page=consent_handler(r)
+            next_page=(yield flow.call(consent_handler,r))
             if next_page is not None:r=next_page;continue
         c.log.write('auth_step',step='unrecognized_page',origin=origin_info(r.url),summary=form_shape(r.text,r.url))
         raise ProtocolError('auth_page','Étape non reconnue (MFA, consentement ou flux modifié)')

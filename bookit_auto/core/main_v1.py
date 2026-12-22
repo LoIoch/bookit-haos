@@ -20,10 +20,10 @@ def main():
         router=mail_v1.Router(store)
         router.start(coord.stop)
         coord.mail_sync=mail_sync.start(store,coord.stop,router=router)
-        coord.start();mqtt_v1.start(store,coord.stop)
+        coord_thread=coord.start();mqtt_v1.start(store,coord.stop)
         def stop(*_):raise KeyboardInterrupt
         signal.signal(signal.SIGTERM,stop)
         try:dashboard_v1.start(store,coord)
         except KeyboardInterrupt:pass
-        finally:coord.stop.set();coord.pool.shutdown(wait=True,cancel_futures=True)
+        finally:coord.stop.set();coord_thread.join();coord.shutdown()
 if __name__=='__main__':main()

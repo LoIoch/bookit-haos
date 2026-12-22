@@ -6,10 +6,11 @@ from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
 from datetime import datetime
 import threading,time
+import async_executor
 import checkout,reservation_actions,accounts,haos,job_plan,scheduling,booking_history,checkin,mail_v1,libraries,availability_v1,recovery,watch_v1
 from persistence import claim,exists
 
-MAX_WORKERS=4
+MAX_WORKERS=4  # bounded auxiliary process pool (non-booking work)
 
 def execute(kind,cfg,root,now,opening=None,pending=()):
     if kind=='booking':
@@ -66,7 +67,15 @@ def candidate_filter(cfg,opening,blocked):
 class Coordinator:
     def __init__(self,store,executor=None):
         self.store=store;self.pool=executor or ProcessPoolExecutor(max_workers=MAX_WORKERS,mp_context=get_context('spawn'))
+        self.booking_executor=async_executor.BookingExecutor() if executor is None else None
         self.lock=threading.RLock();self.active={};self.last_check={};self.last_mail={};self.diagnostics=set();self.results={};self.stop=threading.Event();self.last_availability=-1000;self.booking_waits={};self.previous_tick=None;self.booking_claims={};self.pool_broken=False;self.owns_pool=executor is None;self.watch_reports=[]
+    def capacity(self):
+        return self.store.booking_concurrency()
+    def auxiliary_available(self):
+        return sum(k not in ('booking','diagnostic') for _,k,_ in self.active.values())<MAX_WORKERS
+    def shutdown(self):
+        if self.booking_executor:self.booking_executor.shutdown()
+        self.pool.shutdown(wait=True,cancel_futures=True)
     def save(self,*args):
         with self.lock:
             if args[0] in self.active:raise ValueError('account_busy')
@@ -103,7 +112,7 @@ class Coordinator:
             if a is None:raise ValueError('account')
             cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
             if not cfg['consent']:raise ValueError('consent_required')
-            if ident in self.active or len(self.active)>=MAX_WORKERS or self.pool_broken:raise ValueError('account_busy')
+            if ident in self.active or len(self.active)>=self.capacity() or not self.auxiliary_available() or self.pool_broken:raise ValueError('account_busy')
             if recovery.pending(cfg,root,now):raise ValueError('recovery_near')
             if scheduled_near(cfg,root,now):raise ValueError('schedule_near')
             row=reservation_actions.find(root,identity)
@@ -116,7 +125,7 @@ class Coordinator:
             if a is None:raise ValueError('account')
             cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
             if not cfg['consent']:raise ValueError('consent_required')
-            if ident in self.active or len(self.active)>=MAX_WORKERS or self.pool_broken:raise ValueError('account_busy')
+            if ident in self.active or len(self.active)>=self.capacity() or not self.auxiliary_available() or self.pool_broken:raise ValueError('account_busy')
             if recovery.pending(cfg,root,now):raise ValueError('recovery_near')
             if scheduled_near(cfg,root,now):raise ValueError('schedule_near')
             row=reservation_actions.find(root,identity)
@@ -168,7 +177,7 @@ class Coordinator:
         now=datetime.now(accounts.configuration.TZ);day=date.fromisoformat(day);start=daytime.fromisoformat(start);end=daytime.fromisoformat(end)
         if not now.date()<=day<=now.date()+timedelta(days=4) or not start<end or start.second or end.second or start.microsecond or end.microsecond or start.tzinfo or end.tzinfo:raise ValueError('invalid_interval')
         with self.lock:
-            if ident in self.active or len(self.active)>=MAX_WORKERS or time.monotonic()-self.last_availability<60 or not watch_v1.global_ready(self.store.root,now) or any(k=='watch' for _,k,_ in self.active.values()):raise ValueError('busy_or_rate_limit')
+            if ident in self.active or len(self.active)>=self.capacity() or not self.auxiliary_available() or time.monotonic()-self.last_availability<60 or not watch_v1.global_ready(self.store.root,now) or any(k=='watch' for _,k,_ in self.active.values()):raise ValueError('busy_or_rate_limit')
             a=next((x for x in self.store.list() if x['id']==ident),None)
             if a is None:raise ValueError('account')
             cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
@@ -194,13 +203,17 @@ class Coordinator:
             waits[-1]['last_at']=now.isoformat();waits[-1]['observations']+=1
         elif len(waits)<120:waits.append({**event,'observations':1,'last_at':now.isoformat()})
     def launch(self,ident,kind,cfg,now,opening=None,pending=(),request=None):
-        try:future=self.pool.submit(execute,kind,cfg,self.store.root_for(ident),now,opening,pending)
+        try:
+            if self.booking_executor is not None and kind in ('booking','diagnostic'):
+                future=self.booking_executor.submit(kind,cfg,self.store.root_for(ident),now,opening)
+            else:future=self.pool.submit(execute,kind,cfg,self.store.root_for(ident),now,opening,pending)
         except BrokenProcessPool:
             self.pool_broken=True;raise
         self.active[ident]=(future,kind,request)
     def tick(self,now=None):
         now=now or datetime.now(accounts.configuration.TZ);mono=time.monotonic()
         with self.lock:
+            capacity=self.capacity()
             previous_tick=self.previous_tick;self.previous_tick=now
             for ident,(f,kind,req) in list(self.active.items()):
                 if not f.done():continue
@@ -240,10 +253,13 @@ class Coordinator:
                             row=watch_v1.write(root,{**row,'reason':'unknown'});watch_v1.lifecycle(root,row,'interrupted',now)
                 del self.active[ident]
             if self.pool_broken:
-                if self.active or not self.owns_pool:return
-                self.pool.shutdown(wait=False,cancel_futures=True)
-                self.pool=ProcessPoolExecutor(max_workers=MAX_WORKERS,mp_context=get_context('spawn'))
-                self.pool_broken=False
+                # A failed auxiliary process is unrelated to the native HTTPS loop.
+                busy_auxiliary=any(k not in ('booking','diagnostic') for _,k,_ in self.active.values()) if self.booking_executor else bool(self.active)
+                if not busy_auxiliary and self.owns_pool:
+                    self.pool.shutdown(wait=False,cancel_futures=True)
+                    self.pool=ProcessPoolExecutor(max_workers=MAX_WORKERS,mp_context=get_context('spawn'))
+                    self.pool_broken=False
+                elif self.booking_executor is None:return
             rows=self.store.list();valid=[];occupied=[];catalogue=self.store.catalogue()
             for a in rows:
                 root=self.store.root_for(a['id'])
@@ -307,16 +323,17 @@ class Coordinator:
                     self.results[ident]='waiting_internal_conflict';continue
                 req=wanted(filtered,opening)
                 occupied.append((ident,req))
-                if len(self.active)>=MAX_WORKERS:
+                if len(self.active)>=capacity:
                     self.record_booking_wait(ident,opening,now,'worker_capacity',planned=planned)
                     continue
-                if self.pool_broken:continue
+                if self.pool_broken and self.booking_executor is None:continue
                 row=recovery.begin(guard,journal,now) if journal else recovery.initial(guard,planned,opening,now)
                 if row:
                     wait=self.booking_waits.pop(ident,None)
                     filtered={**recovery.worker_cfg(filtered,guard,row),'dispatch_diagnostic':{
                         'tick_at':now.isoformat(),'previous_tick_at':previous_tick.isoformat() if previous_tick else None,'submitted_at':datetime.now(accounts.configuration.TZ).isoformat(),
-                        'workers_active_before_submit':len(self.active),
+                        'workers_active_before_submit':len(self.active),'concurrency_limit':capacity,
+                        'booking_backend':'async_http' if self.booking_executor else 'injected_executor',
                         'excluded_local_seats':[seat for seat in planned.get('candidate_seats',(planned['ids']['seat_id'],)) if seat not in filtered['candidate_seats']],
                         'waits':wait['waits'] if wait and wait['opening']==opening.isoformat() else [],
                     }}
@@ -330,7 +347,7 @@ class Coordinator:
             # Other work never occupies a booking worker during preparation for that account.
             for a,cfg,root in valid:
                 ident=a['id']
-                if ident in self.active or ident in waiting_recovery or self.pool_broken or len(self.active)>=MAX_WORKERS or intent(cfg,root,now):continue
+                if ident in self.active or ident in waiting_recovery or self.pool_broken or len(self.active)>=capacity or not self.auxiliary_available() or intent(cfg,root,now):continue
                 pending=self.store.pending(ident)
                 if pending and mono-self.last_mail.get(ident,-1000)>=30:
                     self.last_mail[ident]=mono;self.launch(ident,'mail',cfg,now,pending=pending[:3]);continue
@@ -353,7 +370,7 @@ class Coordinator:
                 ident=a['id'];row=watch_v1.sync(root,cfg,now,active=ident in self.active)
                 if watch_v1.due(row,now) and ident not in self.active and ident not in waiting_recovery:
                     watches.append((a,cfg,root,row))
-            if watches and not self.pool_broken and len(self.active)<MAX_WORKERS and mono-self.last_availability>=60 and watch_v1.global_ready(self.store.root,now) and not any(k in ('booking','availability','watch') for _,k,_ in self.active.values()) and not any(scheduled_near(cfg,root,now) for _,cfg,root in valid):
+            if watches and not self.pool_broken and len(self.active)<capacity and self.auxiliary_available() and mono-self.last_availability>=60 and watch_v1.global_ready(self.store.root,now) and not any(k in ('booking','availability','watch') for _,k,_ in self.active.values()) and not any(scheduled_near(cfg,root,now) for _,cfg,root in valid):
                 for a,cfg,root,row in watches:
                     ident=a['id'];request=(row['date'],row['earliest'],row['end'],set(row['seats']))
                     blockers=[x for owner,x in occupied if owner!=ident]

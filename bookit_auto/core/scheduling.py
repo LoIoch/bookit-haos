@@ -1,4 +1,6 @@
 """Bounded opening-window and read-only availability policy; no checkout retries."""
+
+import flow
 from datetime import datetime, timedelta
 from contextlib import contextmanager
 import time
@@ -54,6 +56,7 @@ def upcoming(now, cfg, root, limit=7):
         if len(result)>=limit:break
     return result
 
+@flow.protocol
 def wait_open(opening, now, sleep=time.sleep, monotonic=time.monotonic):
     # Never consult the target grid before the configured opening, even on a clock correction.
     deadline=monotonic()+PREP_SECONDS+5
@@ -61,7 +64,7 @@ def wait_open(opening, now, sleep=time.sleep, monotonic=time.monotonic):
         remaining=opening.timestamp()-now().timestamp()
         if remaining<=0:return -remaining<LATE_SECONDS
         if monotonic()>=deadline:return False
-        sleep(min(remaining,1.0,max(0,deadline-monotonic())))
+        (yield flow.wait(min(remaining,1.0,max(0,deadline-monotonic())),sleep))
 
 def may_retry(rows,start,end):
     """Only a missing/unknown grid can be an opening delay. Explicit occupancy stops."""

@@ -5,7 +5,7 @@ from html import escape
 from datetime import datetime,date,timedelta
 from pathlib import Path
 import hmac,secrets,sqlite3,json,re,shutil,tempfile,threading
-import reservation_actions,accounts,haos,booking_history,checkin,report_web,configuration,libraries,mail_import,calendar_v1,job_plan,recovery,watch_v1,seat_resolver
+import checkout,reservation_actions,accounts,haos,booking_history,checkin,report_web,configuration,libraries,mail_import,calendar_v1,job_plan,recovery,watch_v1,seat_resolver
 from persistence import exists
 
 CSS=Path(__file__).with_name('dashboard_v1.css').read_text()
@@ -13,6 +13,19 @@ DAYS=('Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi','Dimanche')
 
 def e(v):return escape(str(v if v is not None else ''),quote=True)
 def seat_label(r):return mail_import.KNOWN.get(r['seat_id'],str(r['seat_id'])) if r.get('lid') in (None,878) else str(r['seat_id'])
+def booking_label(root,row):
+    state=booking_history.checkout_state(root,row)
+    if state=='confirmed':return 'Libérée (check-out)'
+    if booking_history.cancelled(root,row):return 'Annulée'
+    if state in ('sending','unknown'):return 'Check-out à vérifier'
+    return 'Confirmée' if row['state']=='confirmed' else 'Incertaine'
+
+def checkout_form(ident,csrf,root,row,now,busy,cfg):
+    if busy or not cfg or not cfg['consent'] or not checkout.eligible(root,row,now):return ''
+    return ('<details><summary>Libérer cette place (check-out)</summary>'+form(csrf,'checkout_booking',ident)+hidden('date',row['date'])+hidden('booking_id',booking_history.key(row))+
+            '<p class="muted">Place '+e(seat_label(row))+' · '+e(row['start']+' – '+row['end'])+' · Code '+e(row['checkin_code'])+'</p>'+
+            switch('confirm_checkout','Je quitte cette place et je confirme le check-out réel.')+'<button class="secondary">Confirmer le check-out</button></form></details>')
+
 def short_day(s):
     try:return date.fromisoformat(s).strftime('%d/%m/%Y')
     except (ValueError,TypeError):return s
@@ -187,8 +200,8 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
             if day==selected:styles.append('chosen-day')
             if day==now.date():styles.append('today')
             if row:
-                label='Annulée' if booking_history.cancelled(root,row) else ('Confirmée' if row['state']=='confirmed' else 'Incertaine')
-                time_label=row['start']+' – '+row['end'];styles.append('booked' if label=='Confirmée' else 'attention')
+                label=booking_label(root,row)
+                time_label=row['start']+' – '+row['end'];styles.append('booked' if label=='Confirmée' else 'skipped' if booking_history.released(root,row) else 'attention')
             elif watch and watch['date']==ds:
                 label=watch_v1.state_label(watch,now);time_label=watch['earliest']+' – '+watch['end'];styles.append('skipped' if watch['state']=='finished' else 'custom-day')
             elif ds in attempts:
@@ -212,18 +225,21 @@ def calendar_panel(ident,csrf,root,raw,cfg,history,now,selected_day,busy):
     watch_first=bool(watch and watch['date']==ds and not row)
     if watch_first:parts.append(watch_content)
     for row in [r for r in history if r['date']==ds]:
-        cancelled=booking_history.cancelled(root,row)
-        parts.append('<p><strong>'+e('Annulée' if cancelled else 'Confirmée' if row['state']=='confirmed' else 'À vérifier')+'</strong> · '+e(row['start']+' – '+row['end'])+' · Place '+e(seat_label(row))+'</p><p class="booking-code">Code : '+e(row['checkin_code'] or 'En attente')+'</p>')
-        if not cancelled and selected==now.date() and row['state']=='confirmed' and checkin.eligibility(row,now) in ('missing_code','awaiting_presence') and checkin.stored_state(root,row) is None:
+        cancelled=booking_history.released(root,row)
+        checkout_state=booking_history.checkout_state(root,row)
+        parts.append('<p><strong>'+e(booking_label(root,row))+'</strong> · '+e(row['start']+' – '+row['end'])+' · Place '+e(seat_label(row))+'</p><p class="booking-code">Code : '+e(row['checkin_code'] or 'En attente')+'</p>')
+        if not booking_history.checkin_blocked(root,row) and selected==now.date() and row['state']=='confirmed' and checkin.eligibility(row,now) in ('missing_code','awaiting_presence') and checkin.stored_state(root,row) is None:
             parts.append('<p class="notice">Check-in à effectuer maintenant'+(' — code en attente' if not row['checkin_code'] else '')+'. <a href="https://bookit.lib.uliege.be/r/checkin" target="_blank" rel="noopener noreferrer">Ouvrir le check-in officiel</a></p>')
         if not busy and not cancelled and row['state']=='confirmed' and selected>=now.date():
             parts.append(form(csrf,'code',ident)+hidden('date',ds)+hidden('booking_id',booking_history.key(row))+hidden('calendar','1')+field('code','Code reçu',row['checkin_code'],extra='required maxlength="32" autocomplete="off"')+'<button class="secondary">Enregistrer le code</button></form>')
             if row['checkin_code']:parts.append(form(csrf,'delete_code',ident)+hidden('date',ds)+hidden('booking_id',booking_history.key(row))+hidden('calendar','1')+switch('confirm_delete','Confirmer la suppression du code')+'<button class="secondary">Supprimer le code</button></form>')
+        if checkout_state:parts.append('<p class="muted">'+e(checkout.OUTCOMES[checkout_state])+'</p>')
+        parts.append(checkout_form(ident,csrf,root,row,now,busy,cfg))
         cancellation_state=reservation_actions.read_state(root,row)
         if cancellation_state:parts.append('<p class="muted">'+e(reservation_actions.OUTCOMES[cancellation_state])+'</p>')
         if not busy and not cancelled and cfg and cfg['consent'] and reservation_actions.eligible(root,row,now):
             parts.append('<details><summary>Annuler cette réservation</summary>'+form(csrf,'cancel_booking',ident)+hidden('date',ds)+hidden('booking_id',booking_history.key(row))+switch('confirm_cancel','Je confirme l’annulation de cette place et de ce créneau.')+'<button class="secondary">Annuler sur Bookit</button></form></details>')
-        elif not cancelled and selected>=now.date() and row['state']=='confirmed' and reservation_actions.read_reference(root,row) is None:
+        elif not cancelled and selected>=now.date() and row['state']=='confirmed' and reservation_actions.read_reference(root,row) is None and (selected>now.date() or row.get('start','')>now.strftime('%H:%M')):
             parts.append('<p class="muted">Lien d’annulation non importé : utilisez le mail de confirmation ou activez le rattrapage Gmail.</p>')
         parts.append('<p><a href="https://bookit.lib.uliege.be/" target="_blank" rel="noopener noreferrer">Ouvrir Bookit</a>'+(' · <a href="https://bookit.lib.uliege.be/r/checkout" target="_blank" rel="noopener noreferrer">Check-out officiel</a>' if selected==now.date() and not cancelled else '')+'</p>')
     if active_attempt:
@@ -281,10 +297,10 @@ def next_days_panel(ident,root,history,status,now):
         day=now.date()+timedelta(days=i);ds=day.isoformat();row=bookings.get(ds);plan=plans.get(ds)
         style='';label='Aucune réservation';hours='';code=''
         if row:
-            cancelled=booking_history.cancelled(root,row)
-            confirmed=row['state']=='confirmed' and not cancelled
-            label='Annulée' if cancelled else 'Confirmée' if confirmed else 'À vérifier'
-            style='booked' if confirmed else 'attention'
+            cancelled=booking_history.released(root,row)
+            label=booking_label(root,row)
+            confirmed=label=='Confirmée'
+            style='booked' if confirmed else 'skipped' if cancelled else 'attention'
             hours=row['start']+' – '+row['end']
             code=row['checkin_code'] or 'Code en attente' if confirmed else ''
             place='Place '+seat_label(row)
@@ -323,17 +339,22 @@ def render(store,coord,ident,tab,csrf,notice='',selected_day=None):
         parts.append(next_days_panel(ident,root,history,status,now))
         parts.append('<div class="summary"><article><h2>Présence aujourd’hui</h2>')
         if current:
-            cancelled=booking_history.cancelled(root,current);state='Annulée par e-mail' if cancelled else ('Confirmée' if current['state']=='confirmed' else 'Résultat incertain')
+            cancelled=booking_history.released(root,current);state=booking_label(root,current)
             parts.append(f'<p>{e(state)} · Check-in : {e({"confirmed":"confirmé","unknown":"incertain","not_confirmed":"non confirmé"}.get(checkin.stored_state(root,current),"non confirmé"))}</p>')
-            if not cancelled and current['state']=='confirmed':parts.append('<a class="button secondary" href="https://bookit.lib.uliege.be/r/checkin" target="_blank" rel="noopener noreferrer">Check-in officiel</a> <a class="button secondary" href="https://bookit.lib.uliege.be/r/checkout" target="_blank" rel="noopener noreferrer">Check-out officiel</a>')
+            if not cancelled and current['state']=='confirmed':
+                if not booking_history.checkin_blocked(root,current):parts.append('<a class="button secondary" href="https://bookit.lib.uliege.be/r/checkin" target="_blank" rel="noopener noreferrer">Check-in officiel</a> ')
+                parts.append('<a class="button secondary" href="https://bookit.lib.uliege.be/r/checkout" target="_blank" rel="noopener noreferrer">Check-out officiel</a>')
+                parts.append(checkout_form(ident,csrf,root,current,now,busy,cfg))
+                state=booking_history.checkout_state(root,current)
+                if state:parts.append('<p class="muted">'+e(checkout.OUTCOMES[state])+'</p>')
         else:parts.append('<p>Aucune réservation connue aujourd’hui.</p>')
         parts.append('</article><article><span class="eyebrow">AUTOMATISATION</span><h2>'+e({'idle':'En pause','schedule':'Active','diagnostic':'Diagnostic'}.get(status['mode'],'À vérifier'))+'</h2><p>'+e({'booking:retry_waiting':'Reprise prévue','booking:confirmed':'Dernière réservation confirmée','booking:submission_unknown':'Vérification requise','waiting_internal_conflict':'Conflit de places entre comptes','duplicate_primary':'Place principale en double — corriger dans Places','invalid_configuration':'Configuration à vérifier'}.get(result,'Consultez les diagnostics si nécessaire' if result else 'En attente'))+'</p><a class="button secondary" href="'+e(url(ident,'planning'))+'">Modifier le planning</a></article></div>')
         parts.append(recovery_panel(root,now,compact=True))
         parts.append('<article><details><summary><strong>Historique et gestion des codes</strong></summary>')
         for r in history[:60]:
-            state='Annulée' if booking_history.cancelled(root,r) else {'confirmed':'Confirmée','submitted_or_unknown':'Incertaine'}.get(r['state'],'Inconnue');parts.append(f'<div class="line"><strong>{e(short_day(r["date"]))}</strong><span>{e(r["start"])} – {e(r["end"])} · {e(seat_label(r))}</span><small>{e(state)}</small></div>')
+            state=booking_label(root,r);parts.append(f'<div class="line"><strong>{e(short_day(r["date"]))}</strong><span>{e(r["start"])} – {e(r["end"])} · {e(seat_label(r))}</span><small>{e(state)}</small></div>')
             parts.append('<p><strong>Code : '+e(r['checkin_code'] or 'Non enregistré')+'</strong></p>')
-            if r['state']=='confirmed' and state!='Annulée' and r['date']>=today:
+            if r['state']=='confirmed' and not booking_history.released(root,r) and r['date']>=today:
                 parts.append(form(csrf,'code',ident)+hidden('date',r['date'])+hidden('booking_id',booking_history.key(r))+field('code','Code reçu',r['checkin_code'],extra='required maxlength="32" autocomplete="off"')+'<button class="secondary">Enregistrer le code</button></form>')
                 if r['checkin_code']:parts.append(form(csrf,'delete_code',ident)+hidden('date',r['date'])+hidden('booking_id',booking_history.key(r))+switch('confirm_delete','Confirmer la suppression du code')+'<button class="secondary">Supprimer le code</button></form>')
         for day in booking_history.invalid_guards(root,history):parts.append(f'<p class="notice">Historique illisible : {e(day)} — vérifier les anciens résultats.</p>')
@@ -437,6 +458,9 @@ def mutate(store,coord,f):
         coord.delete_watch(ident,f['date'],f['watch_id']);return ident,'planning'
     if action=='book_now':
         coord.book_now(ident,f['date'],f['start'],f['end'],f.get('seats',''));return ident,'planning'
+    if action=='checkout_booking':
+        if f.get('confirm_checkout')!='1' or f.get('booking_id','')[:10]!=f.get('date'):raise ValueError('checkout_unavailable')
+        coord.checkout_booking(ident,f['booking_id']);return ident,'planning'
     if action=='cancel_booking':
         if f.get('confirm_cancel')!='1' or f.get('booking_id','')[:10]!=f.get('date'):raise ValueError('cancellation_unavailable')
         coord.cancel_booking(ident,f['booking_id']);return ident,'planning'
@@ -575,7 +599,7 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 path=store.root_for(ident)/'reports'/name
                 if not report_web.read_report(path):return self.reply(404,b'Not found')
                 return self.reply(200,path.read_bytes(),'application/json')
-            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'duplicate_day_primary':'Cette place principale est déjà prévue pour un autre compte sur un créneau chevauchant.','calendar_locked':'Modification impossible pendant une réservation ou sa reprise, ou pour une date passée.','ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'cancellation_started':'Annulation demandée. Actualisez le calendrier pour voir le résultat.', 'cancellation_unavailable':'Annulation impossible : vérifiez la réservation, son lien et son horaire.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage non expirée : fin au moins 30 minutes après le dernier début et première vérification avant l’échéance.', 'watch_saved':'Surveillance enregistrée. Consultez la prochaine vérification dans le calendrier.', 'watch_updated':'Surveillance modifiée et enregistrée.', 'watch_stopped':'Surveillance arrêtée.', 'watch_restarted':'Surveillance réactivée. Les nouveaux paramètres sont enregistrés.', 'watch_deleted':'Surveillance supprimée du calendrier. Les journaux sont conservés.', 'incident_cleared':'Alerte effacée. Rapport conservé.', 'incidents_cleared':'Alertes effacées pour tous les comptes. Rapports conservés.', 'watch_stale':'La surveillance a changé depuis l’affichage. Actualisez le calendrier.', 'invalid_favorites':'Indiquez entre 1 et 100 places au total.', 'duplicate_seats':'La liste contient des IDs en double.', 'duplicate_primary':'Cette place principale est déjà affectée à un autre compte. Choisissez une place principale différente.', 'primary_required':'Renseignez une place principale unique pour le nouveau compte.', 'invalid_seat_url':'ID ou lien de place invalide.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
+            try:return self.reply(200,render(store,coord,ident,tab if tab in ('home','planning','places','accounts','settings','diagnostics') else 'home',csrf,{'duplicate_day_primary':'Cette place principale est déjà prévue pour un autre compte sur un créneau chevauchant.','calendar_locked':'Modification impossible pendant une réservation ou sa reprise, ou pour une date passée.','ok':'Modification enregistrée','queued':'Demande enregistrée. Le lancement est imminent ; la confirmation apparaîtra dans le calendrier.','error':'Modification refusée : vérifier les champs ou attendre la fin de l’opération.', 'checkout_started':'Check-out demandé. Actualisez le calendrier pour voir le résultat.', 'checkout_unavailable':'Check-out impossible : vérifiez le code, la réservation en cours ou son état précédent.', 'cancellation_started':'Annulation demandée. Actualisez le calendrier pour voir le résultat.', 'cancellation_unavailable':'Annulation impossible : vérifiez la réservation, son lien et son horaire.', 'instant_closed':'Cette date n’est pas ouverte à la réservation immédiate.', 'instant_interval':'Le créneau ne doit pas être terminé ni avoir commencé depuis 30 minutes ou plus.', 'recovery_near':'Une demande est déjà en cours ou en attente de reprise.', 'schedule_near':'Le déclenchement automatique est proche ; réessayez après celui-ci.', 'account_busy':'Le compte est occupé.','watch_exists':'Une surveillance est déjà active ou son état doit être vérifié. Arrêtez-la avant une nouvelle demande.','watch_interval':'Choisissez une plage non expirée : fin au moins 30 minutes après le dernier début et première vérification avant l’échéance.', 'watch_saved':'Surveillance enregistrée. Consultez la prochaine vérification dans le calendrier.', 'watch_updated':'Surveillance modifiée et enregistrée.', 'watch_stopped':'Surveillance arrêtée.', 'watch_restarted':'Surveillance réactivée. Les nouveaux paramètres sont enregistrés.', 'watch_deleted':'Surveillance supprimée du calendrier. Les journaux sont conservés.', 'incident_cleared':'Alerte effacée. Rapport conservé.', 'incidents_cleared':'Alertes effacées pour tous les comptes. Rapports conservés.', 'watch_stale':'La surveillance a changé depuis l’affichage. Actualisez le calendrier.', 'invalid_favorites':'Indiquez entre 1 et 100 places au total.', 'duplicate_seats':'La liste contient des IDs en double.', 'duplicate_primary':'Cette place principale est déjà affectée à un autre compte. Choisissez une place principale différente.', 'primary_required':'Renseignez une place principale unique pour le nouveau compte.', 'invalid_seat_url':'ID ou lien de place invalide.', 'consent_required':'Compte ou consentement incomplet.'}.get(q.get('notice',[''])[0],''),q.get('day',[None])[0]),'text/html; charset=utf-8')
             except (ValueError,OSError,sqlite3.Error):return self.reply(503,b'Local state unavailable')
         def do_POST(self):
             if self.client_address[0]!=trusted_ip:return self.reply(403,b'Forbidden')
@@ -588,11 +612,11 @@ def handler(store,coord,trusted_ip='172.30.32.2'):
                 f={k:v[0] for k,v in q.items()}
                 if not hmac.compare_digest(f.get('csrf',''),csrf):return self.reply(403,b'Forbidden')
                 with coord.lock:ident,tab=mutate(store,coord,f)
-                extra={'day':f['date']} if tab=='planning' and (f['action'] in ('calendar_seats_save','calendar_seats_reset','calendar_save','calendar_reset','edit_job_hours','book_now','cancel_booking','cancel_now','watch_start','watch_update','watch_stop','watch_restart','watch_delete') or f.get('calendar')=='1') else {}
-                return self.reply(303,location=url(ident,tab,notice={'book_now':'queued','cancel_booking':'cancellation_started','watch_start':'watch_saved','watch_update':'watch_updated','watch_stop':'watch_stopped','watch_restart':'watch_restarted','watch_delete':'watch_deleted','incident_dismiss':'incident_cleared','incidents_dismiss_all':'incidents_cleared'}.get(f['action'],'ok'),**extra)+('#calendar' if extra else ''))
+                extra={'day':f['date']} if tab=='planning' and (f['action'] in ('calendar_seats_save','calendar_seats_reset','calendar_save','calendar_reset','edit_job_hours','book_now','checkout_booking','cancel_booking','cancel_now','watch_start','watch_update','watch_stop','watch_restart','watch_delete') or f.get('calendar')=='1') else {}
+                return self.reply(303,location=url(ident,tab,notice={'book_now':'queued','checkout_booking':'checkout_started','cancel_booking':'cancellation_started','watch_start':'watch_saved','watch_update':'watch_updated','watch_stop':'watch_stopped','watch_restart':'watch_restarted','watch_delete':'watch_deleted','incident_dismiss':'incident_cleared','incidents_dismiss_all':'incidents_cleared'}.get(f['action'],'ok'),**extra)+('#calendar' if extra else ''))
             except (ValueError,KeyError,TypeError,OSError,sqlite3.Error) as exc:
-                if 'f' in locals() and f.get('action') in ('book_now','cancel_booking','cancel_now','calendar_seats_save','calendar_seats_reset','calendar_save','calendar_reset','edit_job_hours','watch_start','watch_update','watch_stop','watch_restart','watch_delete') and f.get('date'):
-                    code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('cancellation_unavailable','instant_closed','instant_interval','recovery_near','schedule_near','account_busy','consent_required','watch_exists','watch_stale','watch_interval','invalid_favorites','duplicate_seats','invalid_seat_url','duplicate_day_primary','calendar_locked') else 'error'
+                if 'f' in locals() and f.get('action') in ('book_now','checkout_booking','cancel_booking','cancel_now','calendar_seats_save','calendar_seats_reset','calendar_save','calendar_reset','edit_job_hours','watch_start','watch_update','watch_stop','watch_restart','watch_delete') and f.get('date'):
+                    code=str(exc) if isinstance(exc,ValueError) and str(exc) in ('checkout_unavailable','cancellation_unavailable','instant_closed','instant_interval','recovery_near','schedule_near','account_busy','consent_required','watch_exists','watch_stale','watch_interval','invalid_favorites','duplicate_seats','invalid_seat_url','duplicate_day_primary','calendar_locked') else 'error'
                     return self.reply(303,location=url(f.get('account','owner'),'planning',day=f['date'],notice=code)+'#calendar')
                 if 'f' in locals() and f.get('action') in ('incident_dismiss','incidents_dismiss_all'):
                     return self.reply(303,location=url(f.get('account','owner'),'home' if f.get('return_tab')=='home' else 'diagnostics',notice='error'))

@@ -124,6 +124,12 @@ def summarize(report):
         state=cancellation.get('result')
         label=OUTCOMES.get(state,'Annulation interrompue — vérifier Bookit')
         kind='ok' if state=='confirmed' else 'warn' if state in ('unknown','sending',None) else 'bad'
+    if report.get('mode')=='checkout':
+        from checkout import OUTCOMES
+        check_out=next((e for e in reversed(events) if e.get('test')=='checkout_result'),{})
+        state=check_out.get('result')
+        label=OUTCOMES.get(state,'Check-out interrompu — vérifier Bookit')
+        kind='ok' if state=='confirmed' else 'warn' if state in ('unknown','sending',None) else 'bad'
     cycle=next((e for e in reversed(events) if e.get('test')=='cycle_result'),{})
     run=next((e for e in events if e.get('test')=='recovery_cycle'),{})
     if cycle:
@@ -157,7 +163,7 @@ def summarize(report):
         kind='neutral'
     if kind not in ('ok','neutral') and not incidents:incidents.append(label)
     if kind=='ok' and incidents:label+=' · avec incident'
-    http=[e for e in events if e.get('test') in ('http_step','cancel_http')]
+    http=[e for e in events if e.get('test') in ('http_step','cancel_http','checkout_http')]
     phases=[(PHASES.get(e.get('name'),'Étape'),e.get('duration_ms')) for e in events if e.get('test')=='phase' and e.get('state') in ('finished','stopped')]
     grid=next((e for e in reversed(events) if e.get('test')=='grid_slots'),{})
     slots=grid.get('slots',[])
@@ -168,7 +174,7 @@ def summarize(report):
         finish=result.get('elapsed_ms') if result.get('result')=='confirmed' else report['duration_ms']
         if type(finish) in (int,float):after_open=max(0,finish-opened['elapsed_ms']+max(0,opened.get('delay_ms',0)))
     manual=next((e for e in events if e.get('test')=='manual_test'),None)
-    execution='Annulation' if report.get('mode')=='cancellation' else 'Surveillance des disponibilités' if report.get('mode')=='watch' else 'Réservation après surveillance' if any(e.get('test')=='immediate_booking' and e.get('source')=='availability_watch' for e in events) else 'Réservation immédiate' if any(e.get('test')=='immediate_booking' for e in events) else ('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
+    execution='Check-out' if report.get('mode')=='checkout' else 'Annulation' if report.get('mode')=='cancellation' else 'Surveillance des disponibilités' if report.get('mode')=='watch' else 'Réservation après surveillance' if any(e.get('test')=='immediate_booking' and e.get('source')=='availability_watch' for e in events) else 'Réservation immédiate' if any(e.get('test')=='immediate_booking' for e in events) else ('Test réel' if manual.get('real') else 'Test diagnostic') if manual is not None else ('Planifié' if report.get('mode')=='schedule' else 'Diagnostic')
     chosen=next((e for e in reversed(events) if e.get('test')=='selected_slot'),{})
     adjustment=next((e for e in reversed(events) if e.get('test')=='interval_adjusted'
         and all(e.get(k)==chosen.get(k) for k in ('seat_id','date','start','end'))),None)
@@ -219,7 +225,7 @@ def record_incident(root,name,report):
     if not valid_report_name(name):return
     directory=_incident_directory(root)
     s=summarize(report)
-    if report.get('mode')!='schedule' or not s['incidents']:
+    if report.get('mode') not in ('schedule','checkout') or not s['incidents']:
         (directory/name).unlink(missing_ok=True)
         return
     from persistence import atomic
@@ -289,7 +295,7 @@ def dashboard(root,status,csrf=None,notice=None):
         p=plans[0];parts.append('<div class="big">'+safe(date_label(p['target']))+'</div>'+line('Créneau',p['start']+' – '+p['end'])+line('Ouverture',date_label(p['opening']))+'<p class="sub">Préparation 30 secondes avant.</p>')
     else:parts.append('<p>Aucune réservation planifiée actuellement.</p>')
     parts.append('</section><section class="card"><h2>Prochain check-in</h2>')
-    next_row=next((r for r in sorted(history,key=lambda r:r['date']) if r['date']>=today and r['state']=='confirmed' and checkin.eligibility(r,current) not in ('expired','invalid') and checkin.stored_state(root,r)!='confirmed'),None)
+    next_row=next((r for r in sorted(history,key=lambda r:r['date']) if r['date']>=today and r['state']=='confirmed' and not booking_history.checkin_blocked(root,r) and checkin.eligibility(r,current) not in ('expired','invalid') and checkin.stored_state(root,r)!='confirmed'),None)
     if next_row:
         state=checkin.stored_state(root,next_row)
         parts.append('<div class="big">'+safe(date_label(next_row['date']))+'</div>'+line('Créneau',str(next_row['start'])+' – '+str(next_row['end']))+line('État',result_labels.get(state,checkin_labels[checkin.eligibility(next_row,current)]))+('<p class="sub">Portail officiel requis pour cette implantation.</p>' if not checkin.known_chu(next_row) else ''))

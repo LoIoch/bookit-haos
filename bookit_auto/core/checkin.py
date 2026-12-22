@@ -67,7 +67,7 @@ def simulate(root, form):
     day = form['date'][0]
     if date.fromisoformat(day).isoformat() != day:
         raise ValueError('invalid_date')
-    row = next((r for r in booking_history.read(root) if r['date'] == day and r['state'] == 'confirmed' and not booking_history.cancelled(root,r)), None)
+    row = next((r for r in booking_history.read(root) if r['date'] == day and r['state'] == 'confirmed' and not booking_history.checkin_blocked(root,r)), None)
     if row is None:
         raise ValueError('not_confirmed')
     try:simulated_now = local_time(row,'start')
@@ -125,7 +125,7 @@ def run_due(root,entity,now):
         import libraries
         match=lambda r:libraries.location(r,catalogue) is not None
     else:match=known_chu
-    rows=[r for r in booking_history.read(root,since=now.date().isoformat()) if not booking_history.cancelled(root,r) and reservation_actions.read_state(root,r) not in ('sending','unknown') and match(r) and eligibility(r,now)=='awaiting_presence' and stored_state(root,r) is None]
+    rows=[r for r in booking_history.read(root,since=now.date().isoformat()) if not booking_history.checkin_blocked(root,r) and reservation_actions.read_state(root,r) not in ('sending','unknown') and match(r) and eligibility(r,now)=='awaiting_presence' and stored_state(root,r) is None]
     if len(rows)!=1:return 'no_due_checkin'
     if catalogue is not None:
         site=libraries.location(rows[0],catalogue)
@@ -135,7 +135,7 @@ def run_due(root,entity,now):
     else:status,pos=ha_location.read_source(entity,now)
     if status not in ('location_ready','location_fixed_ready') or pos is None:return status
     row=rows[0]; current=datetime.now(TZ)
-    if eligibility(row,current)!='awaiting_presence' or booking_history.cancelled(root,row) or reservation_actions.read_state(root,row) in ('sending','unknown'):return 'no_due_checkin'
+    if eligibility(row,current)!='awaiting_presence' or booking_history.checkin_blocked(root,row) or reservation_actions.read_state(root,row) in ('sending','unknown'):return 'no_due_checkin'
     if status=='location_ready' and not 0<=current.timestamp()-pos.observed.timestamp()<=ha_location.MAX_AGE:return 'location_stale'
     path=state_file(root,row)
     record={'state':'unknown','at':current.isoformat()}

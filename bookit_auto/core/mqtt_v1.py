@@ -9,13 +9,14 @@ from persistence import exists
 def messages(a,root,now):
     ident=a['id'];base='bookit_auto/'+ident;device={'identifiers':['bookit_auto_'+ident],'name':'Bookit '+a['label'],'manufacturer':'Bookit Auto'}
     rows=booking_history.read(root);today=now.date().isoformat();row=booking_history.by_day(root,rows).get(today)
-    cancelled=bool(row and booking_history.cancelled(root,row))
+    cancelled=bool(row and booking_history.released(root,row))
+    checkout=booking_history.checkout_state(root,row) if row else None
     current=False;finished=False
     if row:
         try:current=checkin.local_time(row,'start')<=now<checkin.local_time(row,'end');finished=now>=checkin.local_time(row,'end')
         except (ValueError,KeyError,TypeError):pass
-    state='Annulée' if cancelled else ('Incertaine' if row and row['state']!='confirmed' else ('Terminée' if finished else 'Confirmée' if row else 'Aucune'))
-    seat=(mail_import.KNOWN.get(row['seat_id'],str(row['seat_id'])) if row.get('lid') in (None,878) else str(row['seat_id'])) if current and row and not cancelled and row['state']=='confirmed' else '—'
+    state='Libérée (check-out)' if checkout=='confirmed' else 'Check-out incertain' if checkout in ('sending','unknown') else 'Annulée' if cancelled else ('Incertaine' if row and row['state']!='confirmed' else ('Terminée' if finished else 'Confirmée' if row else 'Aucune'))
+    seat=(mail_import.KNOWN.get(row['seat_id'],str(row['seat_id'])) if row.get('lid') in (None,878) else str(row['seat_id'])) if current and row and not cancelled and checkout not in ('sending','unknown') and row['state']=='confirmed' else '—'
     ci=checkin.stored_state(root,row) if row and not cancelled else None
     try:plans=haos.public_status(accounts.validate(a['raw']),root)['plans']
     except (ValueError,KeyError):plans=[]

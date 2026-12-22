@@ -15,6 +15,18 @@ def booking_path(root,row):return root/'bookings'/(key(row)+'.json')
 def code_path(root,row):return root/'checkin_codes'/(key(row)+'.txt')
 def cancellation_path(root,row):return root/'cancellations'/(key(row)+'.json')
 def cancelled(root,row):return exists(cancellation_path(root,row))
+def checkout_path(root,row):return root/'checkout_actions'/(key(row)+'.json')
+def checkout_state(root,row):
+    p=checkout_path(root,row)
+    try:
+        if not exists(p):return None
+        if p.is_symlink() or p.stat().st_size>4096:return 'unknown'
+        state=json.loads(p.read_text()).get('result')
+        return state if state in ('sending','confirmed','refused','email_required','unknown') else 'unknown'
+    except (OSError,ValueError,TypeError,AttributeError):return 'unknown'
+def released(root,row):return cancelled(root,row) or checkout_state(root,row)=='confirmed'
+def checkin_blocked(root,row):return cancelled(root,row) or checkout_state(root,row) is not None
+
 
 def record_attempt(directory,record):
     """Use the old filename for the first reservation, then append new identities.
@@ -58,14 +70,14 @@ def satisfies(root,day,start,end,seats):
     if not start or not end:return False
     start=start.strftime('%H:%M') if hasattr(start,'strftime') else start
     end=end.strftime('%H:%M') if hasattr(end,'strftime') else end
-    return any(r['state']=='confirmed' and not cancelled(root,r) and r['start']==start and r['end']==end and r['seat_id'] in seats for r in read(root,day=day))
+    return any(r['state']=='confirmed' and not released(root,r) and r['start']==start and r['end']==end and r['seat_id'] in seats for r in read(root,day=day))
 
 def by_day(root,history):
     """Prefer a live confirmed row over unknown/annulled rows in compact summaries.
     The detailed calendar lists every record independently.
     """
     out={}
-    def rank(r):return 0 if cancelled(root,r) else 2 if r['state']=='confirmed' else 1
+    def rank(r):return 0 if released(root,r) else 2 if r['state']=='confirmed' else 1
     for row in history:
         old=out.get(row['date'])
         if old is None or rank(row)>rank(old):out[row['date']]=row
@@ -98,7 +110,7 @@ def set_code(root,form):
     if set(form) not in ({'csrf','date','code'},{'csrf','date','code','booking_id'}) or any(len(v)!=1 for v in form.values()):raise ValueError('invalid_form')
     day=form['date'][0];code=form['code'][0].strip();identifier=form.get('booking_id',[None])[0]
     if date.fromisoformat(day).isoformat()!=day or code and not re.fullmatch(r'[A-Za-z0-9-]{1,32}',code):raise ValueError('invalid_code')
-    rows=[r for r in read(root) if r['date']==day and r['state']=='confirmed' and not cancelled(root,r) and (identifier is None or key(r)==identifier)]
+    rows=[r for r in read(root) if r['date']==day and r['state']=='confirmed' and not released(root,r) and (identifier is None or key(r)==identifier)]
     if len(rows)!=1:raise ValueError('not_confirmed')
     p=code_path(root,rows[0]);ensure_directory(p.parent)
     if not code:

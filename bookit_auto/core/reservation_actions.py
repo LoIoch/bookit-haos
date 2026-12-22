@@ -81,7 +81,7 @@ def find(root,identity):
     return next((r for r in booking_history.read(root,day=identity[:10]) if booking_history.key(r)==identity),None)
 
 def eligible(root,row,now):
-    if not row or row['state']!='confirmed' or booking_history.cancelled(root,row):return False
+    if not row or row['state']!='confirmed' or booking_history.released(root,row) or booking_history.checkout_state(root,row) is not None:return False
     try:return now<checkin.local_time(row,'start') and read_reference(root,row) is not None
     except (ValueError,KeyError,TypeError):return False
 

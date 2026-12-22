@@ -1,3 +1,10 @@
+# 1.0.0-beta.23
+
+- Check-out réel explicite d'une réservation en cours depuis l'accueil ou le calendrier, avec le code de réservation existant ; vérification préalable du formulaire officiel, sans utilisation de coordonnées fictives ni connexion au compte.
+- Confirmation vérifiée par la réponse de Bookit (place, début du créneau, date du départ) ; état individuel durable distingué de l'annulation, historique et code conservés, statut MQTT actualisé. Aucune nouvelle tentative automatique après soumission incertaine.
+- Rapport de check-out expurgé et incident visible à l'accueil si la réponse n'est pas certaine. Si Bookit exige e-mail ou localisation, le parcours officiel reste nécessaire.
+- 330 tests hors ligne réussis ; la réponse de la nouvelle capture a également été validée localement. Aucun check-out ni réservation réelle envoyé par les tests. Le remplacement de place reste à réaliser.
+
 # 1.0.0-beta.22
 
 - Préférences de places par date dans le calendrier : ordre persistant, reprise, défaut des nouvelles demandes immédiates/surveillances, rétablissement indépendant des horaires et validation des conflits de places principales.

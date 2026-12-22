@@ -156,7 +156,7 @@ def reconcile(root,msg,resolve=None,catalogue=None):
     row=candidates[0];cancel=booking_history.cancellation_path(root,row)
     if msg['kind']!='confirmation':
         atomic(cancel,json.dumps({'state':'cancelled_mail','kind':msg['kind']}).encode());return 'applied'
-    if exists(cancel):return 'review' # Never resurrect a cancelled reservation.
+    if booking_history.released(root,row):return 'review' # Never resurrect a cancelled reservation.
     path=booking_history.code_path(root,row);old=row['checkin_code']
     if old and old!=msg['code']:return 'review'
     if not old and not atomic(path,msg['code'].encode(),exclusive=True):return 'review'

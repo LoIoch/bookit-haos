@@ -90,7 +90,7 @@ def official_label(seat):
 
 
 def matching(root, msg):
-    rows=[r for r in booking_history.read(root) if r['date']==msg.day and r['start']==msg.start and r['end']==msg.end and r['state']=='confirmed' and not booking_history.cancelled(root,r) and (r['lid']==878 or (r['lid'] is None and r['seat_id'] in KNOWN))]
+    rows=[r for r in booking_history.read(root) if r['date']==msg.day and r['start']==msg.start and r['end']==msg.end and r['state']=='confirmed' and not booking_history.released(root,r) and (r['lid']==878 or (r['lid'] is None and r['seat_id'] in KNOWN))]
     return rows[0] if len(rows)==1 else None
 
 

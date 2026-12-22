@@ -6,7 +6,7 @@ from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
 from datetime import datetime
 import threading,time
-import reservation_actions,accounts,haos,job_plan,scheduling,booking_history,checkin,mail_v1,libraries,availability_v1,recovery,watch_v1
+import checkout,reservation_actions,accounts,haos,job_plan,scheduling,booking_history,checkin,mail_v1,libraries,availability_v1,recovery,watch_v1
 from persistence import claim,exists
 
 MAX_WORKERS=4
@@ -19,6 +19,7 @@ def execute(kind,cfg,root,now,opening=None,pending=()):
     if kind=='diagnostic':
         haos.run_once(cfg,root,now,False);return None
     if kind=='cancellation':return reservation_actions.run(root,pending[0],now,cfg['retention'])
+    if kind=='checkout':return checkout.run(root,pending[0],now,cfg['retention'])
     if kind=='checkin':
         return checkin.run_due(root,cfg,now)
     if kind=='mail':return [(ident,mail_v1.reconcile(root,msg,catalogue=cfg['libraries'])) for ident,msg in pending]
@@ -108,6 +109,22 @@ class Coordinator:
             row=reservation_actions.find(root,identity)
             if not reservation_actions.eligible(root,row,now):raise ValueError('cancellation_unavailable')
             self.launch(ident,'cancellation',cfg,now,pending=(identity,))
+    def checkout_booking(self,ident,identity,now=None):
+        now=now or datetime.now(accounts.configuration.TZ)
+        with self.lock:
+            a=next((x for x in self.store.list() if x['id']==ident),None)
+            if a is None:raise ValueError('account')
+            cfg=accounts.validate(a['raw']);root=self.store.root_for(ident)
+            if not cfg['consent']:raise ValueError('consent_required')
+            if ident in self.active or len(self.active)>=MAX_WORKERS or self.pool_broken:raise ValueError('account_busy')
+            if recovery.pending(cfg,root,now):raise ValueError('recovery_near')
+            if scheduled_near(cfg,root,now):raise ValueError('schedule_near')
+            row=reservation_actions.find(root,identity)
+            if not checkout.eligible(root,row,now):raise ValueError('checkout_unavailable')
+            for other in self.store.list():
+                if other['id']==ident:continue
+                if any(r['checkin_code'].casefold()==row['checkin_code'].casefold() and not booking_history.released(self.store.root_for(other['id']),r) for r in booking_history.read(self.store.root_for(other['id']),day=row['date'])):raise ValueError('checkout_unavailable')
+            self.launch(ident,'checkout',cfg,now,pending=(identity,))
     def start_watch(self,ident,day,earliest,latest,end,seats='',now=None,*,opening=watch_v1.DEFAULT_OPENING):
         now=now or datetime.now(accounts.configuration.TZ)
         with self.lock:
@@ -232,7 +249,7 @@ class Coordinator:
                 except ValueError:self.results[a['id']]='invalid_configuration';continue
                 valid.append((a,cfg,root))
                 for r in booking_history.read(root,since=now.date().isoformat()):
-                    if r['state']=='confirmed' and not booking_history.cancelled(root,r):occupied.append((a['id'],(r['date'],r['start'],r['end'],{r['seat_id']})))
+                    if r['state']=='confirmed' and not booking_history.released(root,r):occupied.append((a['id'],(r['date'],r['start'],r['end'],{r['seat_id']})))
             # All due higher-priority requests are reserved locally before lower-priority dispatch.
             # If no non-conflicting seat, wait within the existing opening window; do not consume claim.
             waiting_recovery=set();plans={};primary_claims=[]
@@ -322,7 +339,7 @@ class Coordinator:
                     if any(m['kind']!='confirmation' and (m['day'],m['start'],m['end']) in intervals for m in self.store.unresolved(None)):continue
                 if cfg['mode']=='schedule' and cfg['auto_checkin'] and mono-self.last_check.get(ident,-1000)>=30:
                     self.last_check[ident]=mono
-                    due=any(libraries.location(r,catalogue) is not None and checkin.eligibility(r,now)=='awaiting_presence' and checkin.stored_state(root,r) is None and not booking_history.cancelled(root,r) for r in booking_history.read(root,since=now.date().isoformat()))
+                    due=any(libraries.location(r,catalogue) is not None and checkin.eligibility(r,now)=='awaiting_presence' and checkin.stored_state(root,r) is None and not booking_history.checkin_blocked(root,r) for r in booking_history.read(root,since=now.date().isoformat()))
                     if due:self.launch(ident,'checkin',cfg,now);continue
                 # Explicit diagnostic mode runs once per startup, without final confirmation.
                 if cfg['mode']=='diagnostic' and ident not in self.diagnostics:
